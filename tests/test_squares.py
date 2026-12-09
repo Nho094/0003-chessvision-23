@@ -62,6 +62,23 @@ def test_margin_extra_top_and_boundary_clamping() -> None:
         assert 0 <= x0 < x1 <= 512
         assert 0 <= y0 < y1 <= 512
 
+    # Ô giữa bàn (e4): margin > 0 mở rộng cả 4 phía và thu được màu từ 4 ô kề
+    x0_m0, y0_m0, x1_m0, y1_m0 = square_crop_box(chess.E4, 512, 512, margin=0.0, extra_top=0.0)
+    x0_m2, y0_m2, x1_m2, y1_m2 = square_crop_box(chess.E4, 512, 512, margin=0.2, extra_top=0.0)
+    assert x0_m2 < x0_m0 and x1_m2 > x1_m0
+    assert y0_m2 < y0_m0 and y1_m2 > y1_m0
+
+    # Vẽ màu xanh lá quanh e4 (để trống e4=0); margin=0.2 phải thấy màu ở cả 4 mép crop e4
+    img_margin = np.full((512, 512, 3), (0, 255, 0), dtype=np.uint8)
+    cv2.rectangle(img_margin, (x0_m0, y0_m0), (x1_m0 - 1, y1_m0 - 1), (0, 0, 0), -1)
+    e4_no_margin = slice_squares_rgb(img_margin, margin=0.0, extra_top=0.0)[chess.E4]
+    e4_with_margin = slice_squares_rgb(img_margin, margin=0.2, extra_top=0.0)[chess.E4]
+    assert e4_no_margin.max() == 0
+    assert e4_with_margin[0, 32, 1] == 255    # mép trên
+    assert e4_with_margin[63, 32, 1] == 255   # mép dưới
+    assert e4_with_margin[32, 0, 1] == 255    # mép trái
+    assert e4_with_margin[32, 63, 1] == 255   # mép phải
+
     # Ô giữa bàn (e4): extra_top mở rộng vùng cắt lên phía trên (y0 nhỏ hơn)
     _, y0_base, _, y1_base = square_crop_box(chess.E4, 512, 512, margin=0.2, extra_top=0.0)
     _, y0_extra, _, y1_extra = square_crop_box(chess.E4, 512, 512, margin=0.2, extra_top=0.5)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 import cv2
@@ -48,14 +49,53 @@ def test_warp_board_default_512x512() -> None:
     assert np.array_equal(warped, board_warp(img, corners))
 
 
-def test_warp_board_custom_corner_order_and_dict() -> None:
+def test_warp_board_perspective_rectification_512x512() -> None:
+    """Kiểm tra nắn phối cảnh (hình thang nghiêng) bàn cờ 8x8 tổng hợp về đúng 512x512."""
+    canonical = np.zeros((512, 512, 3), dtype=np.uint8)
+    for row in range(8):
+        for col in range(8):
+            color = (col * 32 + 10, row * 32 + 10, ((row * 8 + col) * 4) % 256)
+            cv2.rectangle(
+                canonical,
+                (col * 64, row * 64),
+                ((col + 1) * 64 - 1, (row + 1) * 64 - 1),
+                color,
+                -1,
+            )
+
+    src_quad = np.array([[0, 0], [511, 0], [511, 511], [0, 511]], dtype=np.float32)
+    # Tọa độ 4 góc dạng hình thang nghiêng giả lập camera nhìn chéo
+    dst_quad = np.array(
+        [[140, 70], [490, 95], [560, 440], [75, 415]],
+        dtype=np.float32,
+    )
+    proj = cv2.getPerspectiveTransform(src_quad, dst_quad)
+    camera_frame = cv2.warpPerspective(canonical, proj, (640, 480))
+
+    rectified = warp_board(camera_frame, dst_quad)
+    assert rectified.shape == (512, 512, 3)
+    assert rectified.dtype == np.uint8
+
+    # Kiểm tra tâm cả 64 ô sau khi nắn phối cảnh khớp màu gốc
+    for row in range(8):
+        for col in range(8):
+            expected = np.array(
+                [col * 32 + 10, row * 32 + 10, ((row * 8 + col) * 4) % 256],
+                dtype=np.int16,
+            )
+            actual = rectified[row * 64 + 32, col * 64 + 32].astype(np.int16)
+            assert np.all(np.abs(actual - expected) <= 2), f"Mismatch at ({row}, {col})"
+
+
+def test_warp_board_all_corner_orders_and_dict() -> None:
     img, corners = _make_quadrant_board_image()
     baseline = warp_board(img, corners)
+    idx_by_name = {name: i for i, name in enumerate(DEFAULT_CORNER_ORDER)}
 
-    custom_order = ("bottom_left", "top_left", "bottom_right", "top_right")
-    reordered = np.array([corners[3], corners[0], corners[2], corners[1]], dtype=np.float32)
-    warped_custom = warp_board(img, reordered, corner_order=custom_order)
-    assert np.array_equal(warped_custom, baseline)
+    for order in itertools.permutations(DEFAULT_CORNER_ORDER):
+        reordered = np.array([corners[idx_by_name[name]] for name in order], dtype=np.float32)
+        warped_custom = warp_board(img, reordered, corner_order=order)
+        assert np.array_equal(warped_custom, baseline)
 
     corners_dict = {name: corners[i].tolist() for i, name in enumerate(DEFAULT_CORNER_ORDER)}
     warped_dict = warp_board(img, corners_dict)
@@ -90,9 +130,11 @@ def test_warp_board_white_side_orientation(
 
 def test_calibration_json_roundtrip_and_warp(tmp_path: Path) -> None:
     img, corners = _make_quadrant_board_image()
+    custom_order = ("bottom_left", "top_left", "top_right", "bottom_right")
+    reordered = np.array([corners[3], corners[0], corners[1], corners[2]], dtype=np.float32)
     cal = BoardCalibration(
-        corners=corners,
-        corner_order=DEFAULT_CORNER_ORDER,
+        corners=reordered,
+        corner_order=custom_order,
         white_side="top",
         size=512,
     )
@@ -105,8 +147,14 @@ def test_calibration_json_roundtrip_and_warp(tmp_path: Path) -> None:
     assert loaded.corner_order == cal.corner_order
     assert loaded.white_side == "top"
     assert loaded.size == 512
-    assert np.allclose(loaded.corners, corners)
+    assert np.allclose(loaded.corners, reordered)
     assert np.array_equal(loaded.warp(img), warp_board(img, corners, white_side="top"))
+
+    # Kiểm tra thêm phương thức instance .save() và classmethod .load()
+    out_path2 = tmp_path / "calibration_method.json"
+    cal.save(out_path2)
+    loaded2 = BoardCalibration.load(out_path2)
+    assert loaded2.to_dict() == cal.to_dict()
 
 
 def test_validation_errors() -> None:
