@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-import chess
 import numpy as np
 
 DEFAULT_CORNER_ORDER: tuple[str, str, str, str] = (
@@ -123,13 +122,27 @@ def _parse_categories(raw_categories: Any) -> dict[int, str]:
     return cat_by_id
 
 
+_FILES: str = "abcdefgh"
+_RANKS: str = "12345678"
+
+
+def _square_index(file_idx: int, rank: int) -> int:
+    """Chỉ số ô 0..63 theo thứ tự chess.SQUARES (a1=0 .. h8=63)."""
+    return rank * 8 + file_idx
+
+
+def _square_name(sq: int) -> str:
+    return f"{_FILES[sq % 8]}{_RANKS[sq // 8]}"
+
+
 def _parse_square_name(pos: Any, context: str) -> int:
     if not isinstance(pos, str) or len(pos) != 2:
         raise ValueError(f"Invalid chessboard_position in {context}: {pos!r}")
-    try:
-        return chess.parse_square(pos)
-    except ValueError as exc:
-        raise ValueError(f"Invalid chessboard_position in {context}: {pos!r}") from exc
+    file_idx = _FILES.find(pos[0])
+    rank_idx = _RANKS.find(pos[1])
+    if file_idx < 0 or rank_idx < 0:
+        raise ValueError(f"Invalid chessboard_position in {context}: {pos!r}")
+    return _square_index(file_idx, rank_idx)
 
 
 def _pieces_to_fen(
@@ -149,7 +162,7 @@ def _pieces_to_fen(
         sq = _parse_square_name(item["chessboard_position"], ctx)
         if sq in seen_squares:
             raise ValueError(
-                f"Duplicate piece annotation on square '{chess.square_name(sq)}' in {ctx}"
+                f"Duplicate piece annotation on square '{_square_name(sq)}' in {ctx}"
             )
         seen_squares.add(sq)
 
@@ -162,7 +175,7 @@ def _pieces_to_fen(
         row_parts: list[str] = []
         empty_run = 0
         for file_idx in range(8):
-            sym = board_grid[chess.square(file_idx, rank)]
+            sym = board_grid[_square_index(file_idx, rank)]
             if not sym:
                 empty_run += 1
             else:
@@ -217,10 +230,17 @@ def fen_to_labels(fen: str) -> np.ndarray:
         raise ValueError(f"Invalid FEN format (expected 1 or 6 fields): {fen!r}")
 
     if len(parts) == 6:
-        try:
-            chess.Board(fen.strip())
-        except ValueError as exc:
-            raise ValueError(f"Invalid FEN: {fen!r}") from exc
+        turn, castling, ep, halfmove, fullmove = parts[1:]
+        if turn not in ("w", "b"):
+            raise ValueError(f"Invalid FEN side to move: {fen!r}")
+        if castling != "-" and (
+            not castling or any(c not in "KQkq" for c in castling) or len(set(castling)) != len(castling)
+        ):
+            raise ValueError(f"Invalid FEN castling rights: {fen!r}")
+        if ep != "-" and (len(ep) != 2 or ep[0] not in _FILES or ep[1] not in ("3", "6")):
+            raise ValueError(f"Invalid FEN en passant square: {fen!r}")
+        if not halfmove.isdigit() or not fullmove.isdigit() or int(fullmove) < 1:
+            raise ValueError(f"Invalid FEN move counters: {fen!r}")
 
     placement = parts[0]
     rank_strs = placement.split("/")
@@ -243,7 +263,7 @@ def fen_to_labels(fen: str) -> np.ndarray:
             elif ch in _VALID_FEN_PIECES:
                 if file_idx >= 8:
                     raise ValueError(f"Rank '{rank_str}' exceeds 8 squares in FEN: {fen!r}")
-                sq = chess.square(file_idx, rank)
+                sq = _square_index(file_idx, rank)
                 labels[sq] = 1 if ch.isupper() else 2
                 file_idx += 1
                 prev_was_digit = False
