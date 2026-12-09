@@ -1,0 +1,1322 @@
+{
+  "info": {
+    "description": "Chess Recognition Dataset (ChessReD)",
+    "version": "1.0",
+    "year": 2023,
+    "date_created": "26/08/2023",
+    "author": "Athanasios Masouris"
+  },
+  "categories": [
+    {
+      "id": 0,
+      "name": "white-pawn"
+    },
+    {
+      "id": 1,
+      "name": "white-rook"
+    },
+    {
+      "id": 2,
+      "name": "white-knight"
+    },
+    {
+      "id": 3,
+      "name": "white-bishop"
+    },
+    {
+      "id": 4,
+      "name": "white-queen"
+    },
+    {
+      "id": 5,
+      "name": "white-king"
+    },
+    {
+      "id": 6,
+      "name": "black-pawn"
+    },
+    {
+      "id": 7,
+      "name": "black-rook"
+    },
+    {
+      "id": 8,
+      "name": "black-knight"
+    },
+    {
+      "id": 9,
+      "name": "black-bishop"
+    },
+    {
+      "id": 10,
+      "name": "black-queen"
+    },
+    {
+      "id": 11,
+      "name": "black-king"
+    },
+    {
+      "id": 12,
+      "name": "empty"
+    }
+  ],
+  "images": [
+    {
+      "file_name": "G000_IMG000.jpg",
+      "path": "images/0/G000_IMG000.jpg",
+      "camera": "Huawei P40 pro",
+      "height": 3072,
+      "width": 3072,
+      "game_id": 0,
+      "move_id": 0,
+      "id": 0,
+      "sample_file": "images/sample_001.jpg"
+    },
+    {
+      "file_name": "G000_IMG001.jpg",
+      "path": "images/0/G000_IMG001.jpg",
+      "camera": "Huawei P40 pro",
+      "height": 3072,
+      "width": 3072,
+      "game_id": 0,
+      "move_id": 1,
+      "id": 1,
+      "sample_file": "images/sample_002.jpg"
+    },
+    {
+      "file_name": "G000_IMG002.jpg",
+      "path": "images/0/G000_IMG002.jpg",
+      "camera": "Huawei P40 pro",
+      "height": 3072,
+      "width": 3072,
+      "game_id": 0,
+      "move_id": 2,
+      "id": 2,
+      "sample_file": "images/sample_003.jpg"
+    }
+  ],
+  "annotations": {
+    "pieces": [
+      {
+        "image_id": 0,
+        "category_id": 7,
+        "chessboard_position": "a8",
+        "id": 0,
+        "bbox": [
+          510.34,
+          963.65,
+          155.75,
+          186.14
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 8,
+        "chessboard_position": "b8",
+        "id": 1,
+        "bbox": [
+          692.17,
+          877.29,
+          154.48,
+          211.46
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 9,
+        "chessboard_position": "c8",
+        "id": 2,
+        "bbox": [
+          877.04,
+          815.25,
+          130.42,
+          205.13
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 10,
+        "chessboard_position": "d8",
+        "id": 3,
+        "bbox": [
+          1041.65,
+          703.82,
+          146.88,
+          264.64
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 11,
+        "chessboard_position": "e8",
+        "id": 4,
+        "bbox": [
+          1215.12,
+          608.85,
+          136.75,
+          303.9
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 9,
+        "chessboard_position": "f8",
+        "id": 5,
+        "bbox": [
+          1382.26,
+          631.65,
+          112.7,
+          227.92
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 8,
+        "chessboard_position": "g8",
+        "id": 6,
+        "bbox": [
+          1536.74,
+          582.26,
+          107.63,
+          214.0
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 7,
+        "chessboard_position": "h8",
+        "id": 7,
+        "bbox": [
+          1689.96,
+          562.0,
+          110.16,
+          176.01
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "a7",
+        "id": 8,
+        "bbox": [
+          570.61,
+          1114.08,
+          139.29,
+          170.94
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "b7",
+        "id": 9,
+        "bbox": [
+          774.48,
+          1049.5,
+          125.35,
+          153.21
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "c7",
+        "id": 10,
+        "bbox": [
+          959.35,
+          983.66,
+          111.42,
+          160.81
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "d7",
+        "id": 11,
+        "bbox": [
+          1149.28,
+          916.55,
+          101.3,
+          159.54
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "e7",
+        "id": 12,
+        "bbox": [
+          1315.15,
+          855.77,
+          101.3,
+          165.87
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "f7",
+        "id": 13,
+        "bbox": [
+          1473.43,
+          796.26,
+          97.5,
+          157.01
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "g7",
+        "id": 14,
+        "bbox": [
+          1630.44,
+          731.68,
+          101.3,
+          165.87
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 6,
+        "chessboard_position": "h7",
+        "id": 15,
+        "bbox": [
+          1786.19,
+          679.76,
+          96.23,
+          163.35
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "a2",
+        "id": 16,
+        "bbox": [
+          964.03,
+          1858.87,
+          136.75,
+          177.27
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "b2",
+        "id": 17,
+        "bbox": [
+          1181.82,
+          1762.64,
+          130.42,
+          169.67
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "c2",
+        "id": 18,
+        "bbox": [
+          1380.62,
+          1668.94,
+          122.82,
+          176.0
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "d2",
+        "id": 19,
+        "bbox": [
+          1581.95,
+          1571.44,
+          122.82,
+          186.13
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "e2",
+        "id": 20,
+        "bbox": [
+          1754.15,
+          1496.73,
+          126.63,
+          177.27
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "f2",
+        "id": 21,
+        "bbox": [
+          1945.35,
+          1404.3,
+          122.83,
+          189.93
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "g2",
+        "id": 22,
+        "bbox": [
+          2122.62,
+          1344.78,
+          116.5,
+          165.88
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 0,
+        "chessboard_position": "h2",
+        "id": 23,
+        "bbox": [
+          2289.77,
+          1271.34,
+          115.22,
+          179.81
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 1,
+        "chessboard_position": "a1",
+        "id": 24,
+        "bbox": [
+          1027.34,
+          2014.62,
+          167.14,
+          221.59
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 2,
+        "chessboard_position": "b1",
+        "id": 25,
+        "bbox": [
+          1247.66,
+          1893.06,
+          163.35,
+          232.98
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 3,
+        "chessboard_position": "c1",
+        "id": 26,
+        "bbox": [
+          1478.12,
+          1790.49,
+          145.61,
+          239.32
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 4,
+        "chessboard_position": "d1",
+        "id": 27,
+        "bbox": [
+          1670.58,
+          1647.41,
+          157.01,
+          293.77
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 5,
+        "chessboard_position": "e1",
+        "id": 28,
+        "bbox": [
+          1856.72,
+          1529.65,
+          170.94,
+          320.36
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 3,
+        "chessboard_position": "f1",
+        "id": 29,
+        "bbox": [
+          2050.45,
+          1533.45,
+          146.88,
+          229.19
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 2,
+        "chessboard_position": "g1",
+        "id": 30,
+        "bbox": [
+          2242.92,
+          1442.28,
+          151.94,
+          236.79
+        ]
+      },
+      {
+        "image_id": 0,
+        "category_id": 1,
+        "chessboard_position": "h1",
+        "id": 31,
+        "bbox": [
+          2413.86,
+          1387.84,
+          144.35,
+          200.06
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 7,
+        "chessboard_position": "a8",
+        "id": 32,
+        "bbox": [
+          479.21,
+          1734.29,
+          170.18,
+          234.0
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 8,
+        "chessboard_position": "b8",
+        "id": 33,
+        "bbox": [
+          547.13,
+          1555.15,
+          174.74,
+          249.19
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 9,
+        "chessboard_position": "c8",
+        "id": 34,
+        "bbox": [
+          623.11,
+          1386.49,
+          147.38,
+          256.79
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 10,
+        "chessboard_position": "d8",
+        "id": 35,
+        "bbox": [
+          670.21,
+          1190.48,
+          177.78,
+          311.49
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 11,
+        "chessboard_position": "e8",
+        "id": 36,
+        "bbox": [
+          724.51,
+          1019.17,
+          173.23,
+          353.49
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 9,
+        "chessboard_position": "f8",
+        "id": 37,
+        "bbox": [
+          801.82,
+          1011.28,
+          129.79,
+          227.92
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 8,
+        "chessboard_position": "g8",
+        "id": 38,
+        "bbox": [
+          839.81,
+          917.37,
+          132.95,
+          209.98
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 7,
+        "chessboard_position": "h8",
+        "id": 39,
+        "bbox": [
+          888.35,
+          820.29,
+          126.62,
+          189.93
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "a7",
+        "id": 40,
+        "bbox": [
+          743.14,
+          1789.15,
+          133.72,
+          205.12
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "b7",
+        "id": 41,
+        "bbox": [
+          805.44,
+          1617.45,
+          133.72,
+          188.41
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "c7",
+        "id": 42,
+        "bbox": [
+          861.66,
+          1468.54,
+          135.24,
+          188.41
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "d7",
+        "id": 43,
+        "bbox": [
+          919.4,
+          1325.71,
+          127.64,
+          180.81
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "e7",
+        "id": 44,
+        "bbox": [
+          972.58,
+          1196.55,
+          120.04,
+          174.74
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "f7",
+        "id": 45,
+        "bbox": [
+          1010.57,
+          1075.0,
+          113.96,
+          177.77
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "g7",
+        "id": 46,
+        "bbox": [
+          1059.19,
+          962.56,
+          107.89,
+          170.18
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 6,
+        "chessboard_position": "h7",
+        "id": 47,
+        "bbox": [
+          1095.66,
+          853.15,
+          103.32,
+          170.18
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "b4",
+        "id": 48,
+        "bbox": [
+          1481.81,
+          1647.68,
+          132.95,
+          211.46
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "a2",
+        "id": 49,
+        "bbox": [
+          1947.78,
+          1850.28,
+          139.28,
+          220.32
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "c2",
+        "id": 50,
+        "bbox": [
+          1966.77,
+          1527.39,
+          134.22,
+          206.4
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "d2",
+        "id": 51,
+        "bbox": [
+          1976.9,
+          1388.11,
+          145.62,
+          188.66
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "e2",
+        "id": 52,
+        "bbox": [
+          2002.23,
+          1252.6,
+          127.89,
+          191.22
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "f2",
+        "id": 53,
+        "bbox": [
+          2004.76,
+          1131.06,
+          141.82,
+          172.21
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "g2",
+        "id": 54,
+        "bbox": [
+          2016.15,
+          1010.8,
+          121.56,
+          177.24
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 0,
+        "chessboard_position": "h2",
+        "id": 55,
+        "bbox": [
+          2026.29,
+          889.21,
+          131.68,
+          184.87
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 1,
+        "chessboard_position": "a1",
+        "id": 56,
+        "bbox": [
+          2188.36,
+          1854.08,
+          159.55,
+          250.71
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 2,
+        "chessboard_position": "b1",
+        "id": 57,
+        "bbox": [
+          2198.49,
+          1675.54,
+          155.75,
+          231.72
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 3,
+        "chessboard_position": "c1",
+        "id": 58,
+        "bbox": [
+          2206.09,
+          1475.48,
+          154.48,
+          272.24
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 4,
+        "chessboard_position": "d1",
+        "id": 59,
+        "bbox": [
+          2201.02,
+          1275.41,
+          163.35,
+          319.09
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 5,
+        "chessboard_position": "e1",
+        "id": 60,
+        "bbox": [
+          2199.76,
+          1099.41,
+          168.4,
+          358.34
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 3,
+        "chessboard_position": "f1",
+        "id": 61,
+        "bbox": [
+          2223.79,
+          1077.54,
+          130.85,
+          233.2
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 2,
+        "chessboard_position": "g1",
+        "id": 62,
+        "bbox": [
+          2222.74,
+          979.41,
+          140.34,
+          205.76
+        ]
+      },
+      {
+        "image_id": 1,
+        "category_id": 1,
+        "chessboard_position": "h1",
+        "id": 63,
+        "bbox": [
+          2230.12,
+          876.0,
+          120.3,
+          190.99
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 7,
+        "chessboard_position": "a8",
+        "id": 64,
+        "bbox": [
+          1686.96,
+          734.25,
+          116.69,
+          184.16
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 8,
+        "chessboard_position": "b8",
+        "id": 65,
+        "bbox": [
+          1776.3,
+          812.66,
+          123.99,
+          218.8
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 9,
+        "chessboard_position": "c8",
+        "id": 66,
+        "bbox": [
+          1887.53,
+          900.18,
+          120.34,
+          227.92
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 10,
+        "chessboard_position": "d8",
+        "id": 67,
+        "bbox": [
+          1982.34,
+          949.41,
+          153.17,
+          288.09
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 11,
+        "chessboard_position": "e8",
+        "id": 68,
+        "bbox": [
+          2095.39,
+          1016.87,
+          165.93,
+          344.62
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 9,
+        "chessboard_position": "f8",
+        "id": 69,
+        "bbox": [
+          2224.85,
+          1217.44,
+          144.05,
+          257.1
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 8,
+        "chessboard_position": "g8",
+        "id": 70,
+        "bbox": [
+          2359.78,
+          1348.72,
+          145.87,
+          255.28
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 7,
+        "chessboard_position": "h8",
+        "id": 71,
+        "bbox": [
+          2498.35,
+          1514.65,
+          180.52,
+          224.27
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "a7",
+        "id": 72,
+        "bbox": [
+          1521.03,
+          796.25,
+          109.4,
+          185.98
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "b7",
+        "id": 73,
+        "bbox": [
+          1621.32,
+          898.35,
+          105.75,
+          176.87
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "c7",
+        "id": 74,
+        "bbox": [
+          1719.78,
+          1009.58,
+          107.58,
+          175.04
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "e7",
+        "id": 75,
+        "bbox": [
+          1936.76,
+          1230.21,
+          118.52,
+          189.63
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "f7",
+        "id": 76,
+        "bbox": [
+          2058.92,
+          1343.25,
+          120.35,
+          191.46
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "g7",
+        "id": 77,
+        "bbox": [
+          2184.74,
+          1478.18,
+          131.28,
+          195.1
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "h7",
+        "id": 78,
+        "bbox": [
+          2326.96,
+          1598.53,
+          131.28,
+          213.33
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 6,
+        "chessboard_position": "d5",
+        "id": 79,
+        "bbox": [
+          1490.04,
+          1219.27,
+          116.69,
+          182.33
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "b4",
+        "id": 80,
+        "bbox": [
+          1112.6,
+          1046.05,
+          114.87,
+          200.57
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "a2",
+        "id": 81,
+        "bbox": [
+          645.82,
+          1066.1,
+          122.16,
+          193.28
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "c2",
+        "id": 82,
+        "bbox": [
+          806.27,
+          1294.02,
+          129.46,
+          196.93
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "d2",
+        "id": 83,
+        "bbox": [
+          899.27,
+          1428.95,
+          131.28,
+          202.4
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "e2",
+        "id": 84,
+        "bbox": [
+          981.32,
+          1560.23,
+          133.1,
+          196.93
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "f2",
+        "id": 85,
+        "bbox": [
+          1079.78,
+          1711.57,
+          138.57,
+          206.04
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "g2",
+        "id": 86,
+        "bbox": [
+          1194.65,
+          1864.74,
+          140.4,
+          202.39
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 0,
+        "chessboard_position": "h2",
+        "id": 87,
+        "bbox": [
+          1292.57,
+          2034.67,
+          147.69,
+          211.51
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 1,
+        "chessboard_position": "a1",
+        "id": 88,
+        "bbox": [
+          443.43,
+          1095.28,
+          131.28,
+          216.98
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 2,
+        "chessboard_position": "b1",
+        "id": 89,
+        "bbox": [
+          503.6,
+          1201.03,
+          149.51,
+          227.92
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 3,
+        "chessboard_position": "c1",
+        "id": 90,
+        "bbox": [
+          589.29,
+          1312.26,
+          138.58,
+          258.91
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 4,
+        "chessboard_position": "d1",
+        "id": 91,
+        "bbox": [
+          660.41,
+          1390.66,
+          173.21,
+          313.62
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 5,
+        "chessboard_position": "e1",
+        "id": 92,
+        "bbox": [
+          749.75,
+          1483.65,
+          169.57,
+          388.38
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 3,
+        "chessboard_position": "f1",
+        "id": 93,
+        "bbox": [
+          833.62,
+          1727.98,
+          169.58,
+          277.15
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 2,
+        "chessboard_position": "g1",
+        "id": 94,
+        "bbox": [
+          943.03,
+          1917.61,
+          158.63,
+          266.21
+        ]
+      },
+      {
+        "image_id": 2,
+        "category_id": 1,
+        "chessboard_position": "h1",
+        "id": 95,
+        "bbox": [
+          1050.6,
+          2099.95,
+          175.05,
+          266.21
+        ]
+      }
+    ],
+    "corners": [
+      {
+        "image_id": 0,
+        "corners": {
+          "bottom_right": [
+            2610.3,
+            1560.9
+          ],
+          "top_right": [
+            1772.23,
+            638.59
+          ],
+          "top_left": [
+            488.7,
+            1078.7
+          ],
+          "bottom_left": [
+            1063.3,
+            2304.1
+          ]
+        },
+        "id": 223804
+      },
+      {
+        "image_id": 1,
+        "corners": {
+          "top_right": [
+            892.9,
+            931.7
+          ],
+          "bottom_right": [
+            2376.27,
+            994.8
+          ],
+          "bottom_left": [
+            2392.7,
+            2142.33
+          ],
+          "top_left": [
+            429.86,
+            1982.92
+          ]
+        },
+        "id": 223805
+      },
+      {
+        "image_id": 2,
+        "corners": {
+          "bottom_left": [
+            387.45,
+            1246.59
+          ],
+          "bottom_right": [
+            1084.81,
+            2425.18
+          ],
+          "top_right": [
+            2726.41,
+            1713.18
+          ],
+          "top_left": [
+            1768.81,
+            826.53
+          ]
+        },
+        "id": 223806
+      }
+    ]
+  }
+}

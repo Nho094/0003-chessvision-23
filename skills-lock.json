@@ -1,0 +1,21 @@
+{
+  "skills": {
+    "dataverse-python-advanced-patterns": {
+      "commit": "a79765242d31b158ce279f11a88f7eb155a52aea",
+      "computedHash": "5ef57d73827e3031b78a0bcd6d56f4f0a35ad55dd701fb6e7f4ca0c8dfd30225",
+      "installMode": "copy",
+      "skillPath": "skills/dataverse-python-advanced-patterns/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
+    "python-mcp-server-generator": {
+      "commit": "a79765242d31b158ce279f11a88f7eb155a52aea",
+      "computedHash": "d8c68d4be087606a25c589700f2a8ce024126b1cf0ba4339fd389409682819ac",
+      "installMode": "copy",
+      "skillPath": "skills/python-mcp-server-generator/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
