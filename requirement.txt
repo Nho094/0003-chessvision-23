@@ -1,0 +1,7 @@
+numpy
+opencv-python
+python-chess
+torch
+torchvision
+pyyaml
+pytest
