@@ -1,0 +1,54 @@
+name: member_d
+seed: 42
+device: auto
+
+data:
+  source: chessred
+  root_env: CHESSRED_DIR
+  # Đọc thư mục ô cờ đã cắt từ biến môi trường CHESS_SQUARES_DIR
+  squares_dir: ${CHESS_SQUARES_DIR}/et0
+  val_split: val
+  annotations_file: annotations.json
+  corner_order:
+    - top_left
+    - top_right
+    - bottom_right
+    - bottom_left
+  white_side: bottom
+  margin: 0.2
+  extra_top: 0.0
+  board_size: 512
+  tile_size: 64
+  split_ratios: [0.7, 0.15, 0.15]
+
+model:
+  # ResNet-18 có dung lượng biểu diễn cao, xử lý tốt góc chụp nghiêng và bóng đổ
+  backbone: resnet18
+  # Dùng trọng số ImageNet để rút ngắn thời gian hội tụ và tăng tổng quát hóa
+  pretrained: true
+  # Mish mượt và không chặn trên, cải thiện lan truyền gradient qua khối residual
+  activation: mish
+  # Đóng băng khối stem đầu để giữ bộ lọc cạnh/màu cơ bản, tinh chỉnh 4 tầng sâu
+  freeze: first_n_blocks
+  freeze_n: 1
+  init_from: null
+
+train:
+  epochs: 12
+  batch_size: 256
+  lr: 0.001
+  # Focal loss với gamma=1.5 tập trung vừa phải vào các ô khó mà không quá nhạy nhiễu
+  loss: focal
+  focal_gamma: 1.5
+  label_smoothing: 0.0
+  class_weights: null
+  augment: true
+  color_jitter: true
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 1
+  early_stopping:
+    patience: 5
+  amp: true
+  num_workers: 4
+  out_dir: runs/member_d

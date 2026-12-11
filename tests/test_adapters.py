@@ -41,6 +41,7 @@ def test_load_chessred_sample_data() -> None:
     assert first.image_id == 0
     assert first.image_path == SAMPLE_DIR / "images/0/G000_IMG000.jpg"
     assert first.game_id == 0
+    assert first.move_index == 0
     assert first.fen == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
     assert first.split is None
     assert first.corners is not None
@@ -267,3 +268,25 @@ def test_load_chessred_invalid_piece_annotations(tmp_path: Path) -> None:
     _write_json(tmp_path, dup_sq, "dup_sq.json")
     with pytest.raises(ValueError, match="Duplicate piece"):
         load_chessred(tmp_path, annotations_file="dup_sq.json")
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "expected"),
+    [
+        ("images/0/G000_IMG000.jpg", 0),
+        ("images/0/G000_IMG012.jpg", 12),
+        ("images/1/IMG42.png", 42),
+        ("images/0/frame_01.jpg", None),
+        ("images/0/G000_IMG.jpg", None),
+        ("images/0/G000_IMGabc.jpg", None),
+    ],
+)
+def test_load_chessred_move_index_parsing(
+    tmp_path: Path, rel_path: str, expected: int | None
+) -> None:
+    data = _load_sample_json()
+    data["images"][0]["path"] = rel_path
+    _write_json(tmp_path, data)
+
+    samples = load_chessred(tmp_path)
+    assert samples[0].move_index == expected

@@ -9,12 +9,11 @@ import torch
 
 from .board_warp import (
     DEFAULT_CORNER_ORDER,
-    validate_corner_order,
     validate_white_side,
 )
 
 
-def _orient_board(board_img: np.ndarray, white_side: str) -> np.ndarray:
+def orient_board(board_img: np.ndarray, white_side: str) -> np.ndarray:
     """Xoay ảnh bàn cờ đã warp về hướng chuẩn (quân trắng ở cạnh dưới)."""
     side = validate_white_side(white_side)
     if side == "bottom":
@@ -24,6 +23,9 @@ def _orient_board(board_img: np.ndarray, white_side: str) -> np.ndarray:
     if side == "top":
         return cv2.rotate(board_img, cv2.ROTATE_180)
     return cv2.rotate(board_img, cv2.ROTATE_90_CLOCKWISE)
+
+
+_orient_board = orient_board
 
 
 def square_crop_box(
@@ -68,16 +70,16 @@ def slice_squares_rgb(
     extra_top: float = 0.0,
     tile_size: int = 64,
     white_side: str = "bottom",
-    corner_order: Sequence[str] = DEFAULT_CORNER_ORDER,
+    corner_order: Sequence[str] | None = DEFAULT_CORNER_ORDER,
 ) -> np.ndarray:
     """Cắt ảnh bàn cờ RGB thành 64 ô (64, tile_size, tile_size, 3) theo thứ tự chess.SQUARES."""
+    del corner_order  # Giữ tham số để tương thích ngược, không còn sử dụng
     if board_img.ndim != 3 or board_img.shape[2] != 3:
         raise ValueError(f"board_img must have shape (H, W, 3), got {board_img.shape}")
     if tile_size <= 0:
         raise ValueError(f"tile_size must be positive, got {tile_size}")
-    validate_corner_order(corner_order)
 
-    oriented = _orient_board(board_img, white_side)
+    oriented = orient_board(board_img, white_side)
     h, w, _ = oriented.shape
     crops = np.empty((64, tile_size, tile_size, 3), dtype=oriented.dtype)
 
@@ -97,21 +99,24 @@ def slice_squares(
     extra_top: float = 0.0,
     tile_size: int = 64,
     white_side: str = "bottom",
-    corner_order: Sequence[str] = DEFAULT_CORNER_ORDER,
+    corner_order: Sequence[str] | None = DEFAULT_CORNER_ORDER,
 ) -> torch.Tensor:
     """Cắt 64 ô và trả về tensor CPU float32 dạng (64, 3, tile_size, tile_size) chuẩn hóa [0, 1]."""
+    del corner_order  # Giữ tham số để tương thích ngược, không còn sử dụng
     crops = slice_squares_rgb(
         board_img,
         margin=margin,
         extra_top=extra_top,
         tile_size=tile_size,
         white_side=white_side,
-        corner_order=corner_order,
     )
     if np.issubdtype(crops.dtype, np.integer):
         arr = crops.astype(np.float32) / 255.0
     else:
         arr = crops.astype(np.float32, copy=False)
+        if float(arr.max(initial=0.0)) > 1.0:
+            arr = arr / 255.0
+    arr = np.clip(arr, np.float32(0.0), np.float32(1.0))
     arr = np.ascontiguousarray(np.transpose(arr, (0, 3, 1, 2)))
     return torch.from_numpy(arr)
 

@@ -6,12 +6,18 @@ import argparse
 import json
 import os
 import random
+import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import cv2
 import numpy as np
 from numpy.lib.format import open_memmap
+import yaml
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from chessvision.board_warp import (
     DEFAULT_CORNER_ORDER,
@@ -72,6 +78,15 @@ def load_own_samples(
         if split is not None and split not in VALID_SPLITS:
             raise ValueError(f"samples[{idx}].split must be one of {SPLITS}, got {split!r}")
 
+        raw_move_index = item.get("move_index")
+        move_index: int | None = None
+        if raw_move_index is not None:
+            if isinstance(raw_move_index, bool) or not isinstance(raw_move_index, int):
+                raise ValueError(
+                    f"samples[{idx}].move_index must be an integer or null, got {raw_move_index!r}"
+                )
+            move_index = raw_move_index
+
         samples.append(
             ChessReDSample(
                 image_id=int(item["image_id"]),
@@ -80,6 +95,7 @@ def load_own_samples(
                 game_id=int(item["game_id"]),
                 corners=corners,
                 split=split,
+                move_index=move_index,
             )
         )
     return samples
@@ -188,6 +204,7 @@ def _write_split(
         shape=(n_squares,),
     )
 
+    images: list[dict[str, Any]] = []
     records: list[dict[str, int]] = []
     class_counts = [0, 0, 0]
     game_ids: set[int] = set()
@@ -228,6 +245,15 @@ def _write_split(
             class_counts[cls_idx] += int(bincount[cls_idx])
 
         game_ids.add(sample.game_id)
+        images.append(
+            {
+                "image_id": int(sample.image_id),
+                "game_id": int(sample.game_id),
+                "move_index": None if sample.move_index is None else int(sample.move_index),
+                "fen": str(sample.fen),
+                "start_index": int(start),
+            }
+        )
         for sq in range(64):
             records.append(
                 {
@@ -253,6 +279,7 @@ def _write_split(
         "extra_top": float(extra_top),
         "white_side": white_side,
         "corner_order": list(corner_order),
+        "images": images,
         "records": records,
     }
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -285,6 +312,10 @@ def validate_dataset(output_dir: str | os.PathLike[str]) -> dict[str, dict[str, 
         if len(meta["records"]) != num_squares:
             raise ValueError(
                 f"{split_name}: records length ({len(meta['records'])}) != num_squares ({num_squares})"
+            )
+        if "images" in meta and len(meta["images"]) != num_images:
+            raise ValueError(
+                f"{split_name}: images length ({len(meta['images'])}) != num_images ({num_images})"
             )
 
         x_mm = np.load(x_path, mmap_mode="r")
@@ -368,11 +399,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build uint8 NHWC memmap 64-square datasets from ChessReD2K or own sources."
     )
-    parser.add_argument("--source", choices=("chessred", "own"), default="chessred")
+    parser.add_argument("--config", type=str, default=None, help="Optional YAML config file")
+    parser.add_argument("--source", choices=("chessred", "own"), default=None)
     parser.add_argument("--root", type=str, default=None, help="Dataset root (default: CHESSRED_DIR)")
-    parser.add_argument("--annotations-file", type=str, default="annotations.json")
+    parser.add_argument("--annotations-file", type=str, default=None)
     parser.add_argument(
         "--output-dir",
+        "--out_dir",
+        dest="output_dir",
         type=str,
         default=None,
         help="Output directory (default: CHESS_SQUARES_DIR or data/squares)",
@@ -380,53 +414,116 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--corner-order",
         nargs=4,
-        default=list(DEFAULT_CORNER_ORDER),
+        default=None,
         help="4 corner names in input order",
     )
     parser.add_argument(
         "--white-side",
         choices=("bottom", "top", "left", "right"),
-        default="bottom",
+        default=None,
     )
-    parser.add_argument("--margin", type=float, default=0.2)
-    parser.add_argument("--extra-top", type=float, default=0.0)
-    parser.add_argument("--tile-size", type=int, default=64)
-    parser.add_argument("--board-size", type=int, default=512)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--ratios", nargs=3, type=float, default=[0.7, 0.15, 0.15])
+    parser.add_argument("--margin", type=float, default=None)
+    parser.add_argument("--extra-top", "--extra_top", dest="extra_top", type=float, default=None)
+    parser.add_argument("--tile-size", type=int, default=None)
+    parser.add_argument("--board-size", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--ratios", nargs=3, type=float, default=None)
     parser.add_argument("--ignore-official-splits", action="store_true")
     return parser.parse_args(argv)
 
 
+def _load_config(config_path: str | None) -> dict[str, Any]:
+    """Đọc file YAML cấu hình nếu có."""
+    if not config_path:
+        return {}
+    raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"Config file must contain a YAML mapping: {config_path}")
+    return dict(raw)
+
+
 def main(argv: Sequence[str] | None = None) -> dict[str, dict[str, Any]]:
     args = parse_args(argv)
-    if args.source == "chessred":
+    cfg = _load_config(args.config)
+    data_cfg = cfg.get("data", cfg) if isinstance(cfg.get("data", cfg), Mapping) else {}
+
+    source = args.source if args.source is not None else str(data_cfg.get("source", "chessred"))
+    if source not in ("chessred", "own"):
+        raise ValueError(f"Unsupported source: {source!r}")
+
+    annotations_file = (
+        args.annotations_file
+        if args.annotations_file is not None
+        else str(data_cfg.get("annotations_file", "annotations.json"))
+    )
+    corner_order = (
+        args.corner_order
+        if args.corner_order is not None
+        else list(data_cfg.get("corner_order", DEFAULT_CORNER_ORDER))
+    )
+    white_side = (
+        args.white_side
+        if args.white_side is not None
+        else str(data_cfg.get("white_side", "bottom"))
+    )
+    margin = float(args.margin if args.margin is not None else data_cfg.get("margin", 0.2))
+    extra_top = float(
+        args.extra_top if args.extra_top is not None else data_cfg.get("extra_top", 0.0)
+    )
+    tile_size = int(args.tile_size if args.tile_size is not None else data_cfg.get("tile_size", 64))
+    board_size = int(
+        args.board_size if args.board_size is not None else data_cfg.get("board_size", 512)
+    )
+    seed = int(args.seed if args.seed is not None else cfg.get("seed", 42))
+    raw_ratios = (
+        args.ratios
+        if args.ratios is not None
+        else data_cfg.get("split_ratios", data_cfg.get("ratios", [0.7, 0.15, 0.15]))
+    )
+    ratios = (float(raw_ratios[0]), float(raw_ratios[1]), float(raw_ratios[2]))
+
+    output_dir: str | None = args.output_dir
+    if output_dir is None:
+        cfg_out = data_cfg.get("squares_dir") or data_cfg.get("out_dir")
+        if cfg_out is not None:
+            output_dir = os.path.expandvars(str(cfg_out))
+
+    root: str | None = args.root
+    if root is None:
+        if data_cfg.get("root") is not None:
+            root = os.path.expandvars(str(data_cfg["root"]))
+        elif source == "chessred" and data_cfg.get("root_env"):
+            root = os.environ.get(str(data_cfg["root_env"]))
+
+    if source == "chessred":
         samples = load_chessred(
-            root=args.root,
-            annotations_file=args.annotations_file,
-            corner_order=args.corner_order,
+            root=root,
+            annotations_file=annotations_file,
+            corner_order=corner_order,
             only_with_corners=True,
         )
     else:
-        if args.root is None:
+        if root is None:
             raise ValueError("--root is required when --source=own")
         samples = load_own_samples(
-            root=args.root,
-            annotations_file=args.annotations_file,
-            corner_order=args.corner_order,
+            root=root,
+            annotations_file=annotations_file,
+            corner_order=corner_order,
         )
 
     metas = build_square_dataset(
         samples,
-        output_dir=args.output_dir,
-        corner_order=args.corner_order,
-        white_side=args.white_side,
-        margin=args.margin,
-        extra_top=args.extra_top,
-        tile_size=args.tile_size,
-        board_size=args.board_size,
-        seed=args.seed,
-        ratios=(args.ratios[0], args.ratios[1], args.ratios[2]),
+        output_dir=output_dir,
+        corner_order=corner_order,
+        white_side=white_side,
+        margin=margin,
+        extra_top=extra_top,
+        tile_size=tile_size,
+        board_size=board_size,
+        seed=seed,
+        ratios=ratios,
         use_official_splits=not args.ignore_official_splits,
     )
     for split_name in SPLITS:

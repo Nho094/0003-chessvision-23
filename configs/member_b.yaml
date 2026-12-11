@@ -1,0 +1,54 @@
+name: member_b
+seed: 42
+device: auto
+
+data:
+  source: chessred
+  root_env: CHESSRED_DIR
+  # Đọc thư mục ô cờ đã cắt từ biến môi trường CHESS_SQUARES_DIR
+  squares_dir: ${CHESS_SQUARES_DIR}/et0
+  val_split: val
+  annotations_file: annotations.json
+  corner_order:
+    - top_left
+    - top_right
+    - bottom_right
+    - bottom_left
+  white_side: bottom
+  margin: 0.2
+  extra_top: 0.0
+  board_size: 512
+  tile_size: 64
+  split_ratios: [0.7, 0.15, 0.15]
+
+model:
+  # MobileNetV3-Small nhẹ, cân bằng tốc độ CPU và độ chính xác phân loại ô
+  backbone: mobilenet_v3_small
+  # Dùng trọng số pretrained làm bộ trích xuất đặc trưng cố định
+  pretrained: true
+  # SiLU (Swish) mượt và phù hợp với kiến trúc MobileNetV3
+  activation: silu
+  # Đóng băng toàn bộ backbone, chỉ huấn luyện lớp phân loại head để chống quá khớp
+  freeze: all_but_head
+  freeze_n: 0
+  init_from: null
+
+train:
+  epochs: 12
+  batch_size: 256
+  lr: 0.002
+  # Cross-entropy chuẩn kết hợp label_smoothing giảm tự tin quá mức trên nhãn nhiễu
+  loss: ce
+  label_smoothing: 0.1
+  focal_gamma: 2.0
+  class_weights: null
+  augment: true
+  color_jitter: true
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 1
+  early_stopping:
+    patience: 5
+  amp: true
+  num_workers: 4
+  out_dir: runs/member_b

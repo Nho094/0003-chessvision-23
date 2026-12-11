@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -47,6 +48,18 @@ class ChessReDSample:
     game_id: int
     corners: np.ndarray | None  # shape (4, 2) float32 theo corner_order, hoặc None
     split: str | None = None
+    move_index: int | None = None
+
+
+_MOVE_INDEX_RE = re.compile(r"IMG(\d+)")
+
+
+def _parse_move_index(image_path: str | Path) -> int | None:
+    """Tách chỉ số nước đi từ số nguyên ngay sau 'IMG' trong tên file ảnh."""
+    match = _MOVE_INDEX_RE.search(Path(image_path).stem)
+    if match is None:
+        return None
+    return int(match.group(1))
 
 
 def _is_int(value: Any) -> bool:
@@ -383,6 +396,7 @@ def load_chessred(
                 game_id=game_id,
                 corners=corners,
                 split=split_map.get(img_id),
+                move_index=_parse_move_index(rel_path),
             )
         )
 

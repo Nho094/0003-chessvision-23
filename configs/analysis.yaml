@@ -1,0 +1,12 @@
+# Cấu hình phân tích PGN bằng Stockfish
+engine:
+  depth: 14
+  time_limit: null
+  threads: 1
+  hash_mb: 64
+  mate_score: 10000
+
+thresholds:
+  inaccuracy: 50
+  mistake: 100
+  blunder: 200

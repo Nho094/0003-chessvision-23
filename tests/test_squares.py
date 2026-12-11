@@ -136,5 +136,39 @@ def test_validation_errors() -> None:
     with pytest.raises(ValueError, match="white_side"):
         slice_squares(board, white_side="invalid")
 
-    with pytest.raises(ValueError, match="corner_order"):
-        slice_squares(board, corner_order=("top_left", "top_right"))
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_float_image_normalization(dtype: np.dtype) -> None:
+    board_u8 = _make_indexed_board_512()
+    expected = slice_squares(board_u8, margin=0.0, extra_top=0.0)
+
+    board_unit = (board_u8.astype(dtype) / 255.0)
+    board_255 = board_u8.astype(dtype)
+
+    out_unit = slice_squares(board_unit, margin=0.0, extra_top=0.0)
+    out_255 = slice_squares(board_255, margin=0.0, extra_top=0.0)
+
+    for out in (out_unit, out_255):
+        assert out.dtype == torch.float32
+        assert float(out.min()) >= 0.0
+        assert float(out.max()) <= 1.0
+        assert torch.allclose(out, expected, atol=1e-5)
+
+    # Giá trị vượt biên được kẹp gọn vào [0, 1]
+    board_oob = board_unit.copy()
+    board_oob[0, 0, 0] = -0.5
+    out_oob = slice_squares(board_oob, margin=0.0, extra_top=0.0)
+    assert float(out_oob.min()) >= 0.0
+    assert float(out_oob.max()) <= 1.0
+
+
+def test_deprecated_corner_order_backward_compatible() -> None:
+    board = _make_indexed_board_512()
+    base_rgb = slice_squares_rgb(board, margin=0.0)
+    base_tensor = slice_squares(board, margin=0.0)
+
+    for corner_order in (("top_left", "top_right", "bottom_right", "bottom_left"), ("top_left", "top_right"), None):
+        rgb = slice_squares_rgb(board, margin=0.0, corner_order=corner_order)
+        tensor = slice_squares(board, margin=0.0, corner_order=corner_order)
+        assert np.array_equal(rgb, base_rgb)
+        assert torch.equal(tensor, base_tensor)

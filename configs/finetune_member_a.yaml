@@ -1,0 +1,53 @@
+# Tinh chỉnh member_a (MobileNetV3-small, gelu, focal) bằng ảnh bàn cờ thật.
+# Kiến trúc phải GIỐNG HỆT member_a thì mới nạp được model.pt của nó (BASE_CKPT).
+name: finetune_member_a
+seed: 42
+device: auto
+
+data:
+  source: own
+  root_env: CHESSRED_DIR
+  # ô công khai (ChessReD) + ô của bàn cờ nhóm tự chụp
+  squares_dirs:
+    - ${CHESS_SQUARES_DIR}/et0
+    - ${CHESS_SQUARES_DIR}/own
+  annotations_file: annotations.json
+  val_split: val
+  corner_order:
+    - top_left
+    - top_right
+    - bottom_right
+    - bottom_left
+  white_side: bottom
+  margin: 0.2
+  extra_top: 0.0
+  board_size: 512
+  tile_size: 64
+
+model:
+  backbone: mobilenet_v3_small
+  activation: gelu
+  freeze: first_n_blocks
+  freeze_n: 2
+  num_classes: 3
+  pretrained: true
+  init_from: ${BASE_CKPT}
+
+train:
+  epochs: 10
+  batch_size: 256
+  lr: 0.0003
+  loss: focal
+  focal_gamma: 2.0
+  label_smoothing: 0.0
+  class_weights: null
+  augment: true
+  color_jitter: true
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 0
+  early_stopping:
+    patience: 4
+  amp: true
+  num_workers: 4
+  out_dir: runs/finetune_member_a

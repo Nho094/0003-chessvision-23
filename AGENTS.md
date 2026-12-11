@@ -79,3 +79,12 @@ tests/test_*.py, conftest.py
 ## 9. Phân tích (analysis.py)
 - Đọc PGN, chạy Stockfish qua `chess.engine` (đường dẫn trong `STOCKFISH_PATH`). Mỗi nước tính centipawn loss và phân loại: tốt, không chính xác, sai lầm, sai lầm nặng theo ngưỡng cấu hình.
 - Xuất json: FEN trước, nước đi, nước tốt nhất của engine, điểm trước/sau, loại. Chatbot sau này chỉ giải thích dựa trên các số này.
+
+## 10. Bổ sung (thêm vào cuối AGENTS.md, các mục cũ vẫn giữ nguyên)
+- Các module đang dùng: board_warp, squares, model, decoder, tracker, train, live, analysis, move_facts, chatbot, board_view, app_state, app. Không tồn tại game.py, pipeline.py, vision.py, tools/data_and_train.py, experiments/runner.py; không tạo lại.
+- Thư viện cho phép thêm: tkinter (thư viện chuẩn) cho chessvision/app.py. Không dùng framework dựng trang, không gọi mạng trong code hay test.
+- KHÔNG tìm hoặc cài skill mới. KHÔNG tạo thư mục reports/ hay file báo cáo, audit, README ngoài danh sách task.
+- Chỉ ghi các file nêu trong task. Dữ liệu ô cờ nằm ngoài workspace (biến CHESS_SQUARES_DIR), test không được đọc dữ liệu thật.
+- Quy ước checkpoint: model.pt là dict {state_dict, model_config}; live.py và app.py chỉ cần --checkpoint.
+- Chatbot chỉ nói điều có trong số liệu engine hoặc suy ra bằng python-chess; không bịa lý do chiến thuật.
+- Đánh giá chính của dự án là sequence_move_accuracy (độ chính xác theo nước đi), không chỉ độ chính xác từng ô.

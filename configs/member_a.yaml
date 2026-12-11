@@ -1,0 +1,54 @@
+name: member_a
+seed: 42
+device: auto
+
+data:
+  source: chessred
+  root_env: CHESSRED_DIR
+  # Đọc thư mục ô cờ đã cắt từ biến môi trường CHESS_SQUARES_DIR
+  squares_dir: ${CHESS_SQUARES_DIR}/et0
+  val_split: val
+  annotations_file: annotations.json
+  corner_order:
+    - top_left
+    - top_right
+    - bottom_right
+    - bottom_left
+  white_side: bottom
+  margin: 0.2
+  extra_top: 0.0
+  board_size: 512
+  tile_size: 64
+  split_ratios: [0.7, 0.15, 0.15]
+
+model:
+  # MobileNetV3-Small nhẹ, đủ nhanh cho suy luận thời gian thực trên CPU
+  backbone: mobilenet_v3_small
+  # Tận dụng trọng số ImageNet để hội tụ nhanh hơn với ít epoch
+  pretrained: true
+  # GELU làm mượt gradient tốt hơn ReLU ở các khối đặc trưng sâu
+  activation: gelu
+  # Đóng băng 2 khối đầu giữ đặc trưng cạnh/màu cơ bản, tinh chỉnh phần sâu hơn
+  freeze: first_n_blocks
+  freeze_n: 2
+  init_from: null
+
+train:
+  epochs: 12
+  batch_size: 256
+  lr: 0.001
+  # Focal loss tập trung vào các ô khó (quân bị che một phần hoặc lệch góc)
+  loss: focal
+  focal_gamma: 2.0
+  label_smoothing: 0.0
+  class_weights: null
+  augment: true
+  color_jitter: true
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 1
+  early_stopping:
+    patience: 5
+  amp: true
+  num_workers: 4
+  out_dir: runs/member_a

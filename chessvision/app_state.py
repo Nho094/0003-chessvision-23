@@ -1,0 +1,319 @@
+"""Quản lý trạng thái ứng dụng độc lập Tkinter cho ChessVision."""
+
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+import threading
+from typing import Any, Callable, Literal
+
+import chess
+import chess.pgn
+import numpy as np
+
+from .analysis import (
+    AnalysisConfig,
+    EngineNotFoundError,
+    analyze_game,
+    analyze_position,
+    open_engine,
+)
+from .live import LivePipeline
+
+AppStatus = Literal["stable", "hand", "uncertain", "no_change", "lost"]
+LOST_WARNING_MESSAGE = "Mất đồng bộ: kiểm tra bàn, bấm Hoàn tác hoặc gõ nước đi vào khung chat"
+EngineFactory = Callable[[], AbstractContextManager[Any]]
+
+
+@dataclass
+class MoveRecord:
+    """Bản ghi một nước đi (1 ply) kèm kết quả phân tích nếu có."""
+
+    ply: int
+    move_number: int
+    turn: str
+    uci: str
+    san: str
+    cp_loss: int | None = None
+    classification: str | None = None
+
+
+@dataclass(frozen=True)
+class DisplayState:
+    """Mô hình hiển thị trả về cho giao diện sau mỗi khung hình."""
+
+    fen: str
+    last_move: str | None
+    status: AppStatus
+    moves: list[MoveRecord]
+    warning: str | None
+    eval_cp: int | None
+    win_pct: float | None
+    candidates: list[dict[str, Any]]
+
+
+def _map_status(raw_status: str, hand_detected: bool = False) -> AppStatus:
+    """Ánh xạ trạng thái tracker/pipeline về các trạng thái hiển thị chuẩn."""
+    if hand_detected or raw_status == "hand":
+        return "hand"
+    if raw_status == "lost":
+        return "lost"
+    if raw_status == "uncertain":
+        return "uncertain"
+    if raw_status == "ok":
+        return "stable"
+    return "no_change"
+
+
+class AppState:
+    """Trạng thái ván cờ độc lập UI: bọc LivePipeline, danh sách nước SAN và phân tích nền."""
+
+    def __init__(
+        self,
+        pipeline: LivePipeline,
+        games_dir: str | Path = "games",
+        stockfish_path: str | Path | None = None,
+        analysis_config: AnalysisConfig | None = None,
+        engine_factory: EngineFactory | None = None,
+        suggestion_depth: int = 10,
+        suggestion_multipv: int = 3,
+        enable_suggestions: bool = True,
+    ) -> None:
+        self.pipeline = pipeline
+        self.games_dir = Path(games_dir)
+        self.stockfish_path = stockfish_path
+        self.analysis_config = analysis_config or AnalysisConfig()
+        self._engine_factory: EngineFactory = engine_factory or (
+            lambda: open_engine(self.stockfish_path, self.analysis_config.engine)
+        )
+        self.suggestion_depth = int(suggestion_depth)
+        self.suggestion_multipv = int(suggestion_multipv)
+
+        self._lock = threading.Lock()
+        self._moves: list[MoveRecord] = []
+        self._status: AppStatus = "no_change"
+        self._warning: str | None = None
+        self._eval_cp: int | None = None
+        self._win_pct: float | None = None
+        self._candidates: list[dict[str, Any]] = []
+
+        self._suggestions_enabled: bool = bool(enable_suggestions)
+        self._game_gen: int = 0
+        self._suggestion_seq: int = 0
+        self._closed: bool = False
+
+        self._suggest_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cv-suggest")
+        self._analysis_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cv-analysis")
+        self._last_suggestion_future: Future[None] | None = None
+        self._last_analysis_future: Future[None] | None = None
+
+    @property
+    def suggestions_enabled(self) -> bool:
+        with self._lock:
+            return self._suggestions_enabled
+
+    def _record_move_san(self, board_before: chess.Board, move: chess.Move) -> MoveRecord:
+        """Tạo MoveRecord từ thế cờ trước khi đi và nước đi hợp lệ."""
+        return MoveRecord(
+            ply=len(self._moves) + 1,
+            move_number=board_before.fullmove_number,
+            turn="white" if board_before.turn == chess.WHITE else "black",
+            uci=move.uci(),
+            san=board_before.san(move),
+        )
+
+    def _clear_eval_locked(self) -> None:
+        self._eval_cp = None
+        self._win_pct = None
+        self._candidates = []
+
+    def _snapshot_locked(self) -> DisplayState:
+        return DisplayState(
+            fen=self.pipeline.board.fen(),
+            last_move=self._moves[-1].san if self._moves else None,
+            status=self._status,
+            moves=[replace(m) for m in self._moves],
+            warning=self._warning,
+            eval_cp=self._eval_cp,
+            win_pct=self._win_pct,
+            candidates=[dict(c) for c in self._candidates],
+        )
+
+    def snapshot(self) -> DisplayState:
+        """Lấy bản chụp DisplayState hiện tại không cần khung hình mới."""
+        with self._lock:
+            return self._snapshot_locked()
+
+    def _schedule_suggestion_locked(self) -> None:
+        """Đẩy tác vụ gợi ý nước đi nền cho thế cờ mới nhất."""
+        if not self._suggestions_enabled or self._closed:
+            return
+        self._suggestion_seq += 1
+        seq = self._suggestion_seq
+        board_copy = self.pipeline.board.copy()
+        self._last_suggestion_future = self._suggest_executor.submit(
+            self._run_suggestion, seq, board_copy
+        )
+
+    def _run_suggestion(self, seq: int, board: chess.Board) -> None:
+        try:
+            with self._engine_factory() as engine:
+                result = analyze_position(
+                    engine,
+                    board,
+                    depth=self.suggestion_depth,
+                    multipv=self.suggestion_multipv,
+                )
+        except (EngineNotFoundError, FileNotFoundError) as exc:
+            with self._lock:
+                self._suggestions_enabled = False
+                self._warning = f"Stockfish unavailable; live suggestions disabled ({exc})"
+            return
+        except Exception as exc:
+            with self._lock:
+                if seq == self._suggestion_seq:
+                    self._warning = f"Live suggestion failed: {exc}"
+            return
+
+        with self._lock:
+            # Chỉ giữ kết quả của thế cờ mới nhất
+            if seq != self._suggestion_seq:
+                return
+            self._eval_cp = int(result["cp"]) if result.get("cp") is not None else None
+            self._win_pct = float(result["win_pct"]) if result.get("win_pct") is not None else None
+            self._candidates = [dict(c) for c in result.get("candidates", [])]
+
+    def tick(self, frame: np.ndarray, timestamp: float | None = None) -> DisplayState:
+        """Xử lý một khung hình BGR và trả về DisplayState mới nhất."""
+        board_before = self.pipeline.board.copy()
+        result = self.pipeline.process_frame(frame, timestamp=timestamp)
+        hand_detected = bool(result.track.hand_detected) if result.track is not None else False
+        mapped_status = _map_status(result.status, hand_detected=hand_detected)
+
+        with self._lock:
+            self._status = mapped_status
+            if result.status == "no_calibration":
+                self._warning = "Board calibration is not set"
+            elif result.status == "lost":
+                self._warning = LOST_WARNING_MESSAGE
+            moves_to_record = (
+                result.moves
+                if result.moves
+                else ((result.move,) if result.move is not None else ())
+            )
+            if moves_to_record:
+                replay = board_before.copy()
+                for mv in moves_to_record:
+                    record = self._record_move_san(replay, mv)
+                    self._moves.append(record)
+                    replay.push(mv)
+                self._clear_eval_locked()
+                self._schedule_suggestion_locked()
+            return self._snapshot_locked()
+
+    def push_uci(self, uci: str) -> MoveRecord:
+        """Nhập tay một nước đi UCI hợp lệ và kích hoạt gợi ý nền."""
+        board_before = self.pipeline.board.copy()
+        move = self.pipeline.push_uci(uci)
+        with self._lock:
+            record = self._record_move_san(board_before, move)
+            self._moves.append(record)
+            self._status = "stable"
+            self._clear_eval_locked()
+            self._schedule_suggestion_locked()
+            return replace(record)
+
+    def undo(self) -> MoveRecord | None:
+        """Hoàn tác nước đi gần nhất."""
+        popped = self.pipeline.undo_move()
+        if popped is None:
+            return None
+        with self._lock:
+            removed = self._moves.pop() if self._moves else None
+            self._status = "no_change"
+            self._clear_eval_locked()
+            self._schedule_suggestion_locked()
+            return replace(removed) if removed is not None else None
+
+    def flip(self) -> None:
+        """Lật hướng bàn cờ 180 độ."""
+        self.pipeline.flip_board()
+        with self._lock:
+            self._status = "no_change"
+
+    def save_pgn(self, path: str | Path | None = None) -> Path:
+        """Lưu ván cờ hiện tại ra file PGN (mặc định vào games/ kèm dấu thời gian)."""
+        if path is None:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            target = self.games_dir / f"game_{stamp}.pgn"
+        else:
+            target = Path(path)
+        return self.pipeline.export_pgn(target)
+
+    def _auto_save_if_needed(self) -> Path | None:
+        if not self.pipeline.board.move_stack:
+            return None
+        return self.save_pgn(None)
+
+    def reset(self) -> Path | None:
+        """Tự động lưu PGN nếu đã có nước đi, rồi đặt lại ván mới."""
+        saved = self._auto_save_if_needed()
+        self.pipeline.reset_game()
+        with self._lock:
+            self._game_gen += 1
+            self._suggestion_seq += 1
+            self._moves.clear()
+            self._status = "no_change"
+            self._clear_eval_locked()
+        return saved
+
+    def request_analysis(self) -> Future[None] | None:
+        """Chạy phân tích Stockfish cho toàn ván ở nền và gắn cp_loss/classification vào moves."""
+        if not self.pipeline.board.move_stack or self._closed:
+            return None
+
+        game = chess.pgn.Game.from_board(self.pipeline.board)
+        with self._lock:
+            game_gen = self._game_gen
+
+        future = self._analysis_executor.submit(self._run_analysis, game_gen, game)
+        self._last_analysis_future = future
+        return future
+
+    def _run_analysis(self, game_gen: int, game: chess.pgn.Game) -> None:
+        try:
+            with self._engine_factory() as engine:
+                report = analyze_game(game, engine, config=self.analysis_config)
+        except (EngineNotFoundError, FileNotFoundError) as exc:
+            with self._lock:
+                self._suggestions_enabled = False
+                self._warning = f"Stockfish unavailable; analysis disabled ({exc})"
+            return
+        except Exception as exc:
+            with self._lock:
+                self._warning = f"Game analysis failed: {exc}"
+            return
+
+        by_ply = {item.ply: item for item in report}
+        with self._lock:
+            if game_gen != self._game_gen:
+                return
+            for rec in self._moves:
+                item = by_ply.get(rec.ply)
+                if item is not None and item.move_uci == rec.uci:
+                    rec.cp_loss = item.centipawn_loss
+                    rec.classification = item.classification
+
+    def close(self) -> Path | None:
+        """Tự động lưu PGN nếu có nước đi và đóng các luồng nền."""
+        saved = self._auto_save_if_needed()
+        with self._lock:
+            self._closed = True
+            self._suggestion_seq += 1
+            self._game_gen += 1
+        self._suggest_executor.shutdown(wait=True, cancel_futures=True)
+        self._analysis_executor.shutdown(wait=True, cancel_futures=True)
+        return saved

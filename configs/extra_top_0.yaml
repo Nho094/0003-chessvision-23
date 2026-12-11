@@ -1,0 +1,46 @@
+name: extra_top_0
+seed: 42
+device: auto
+
+data:
+  source: chessred
+  root_env: CHESSRED_DIR
+  squares_dir: ${CHESS_SQUARES_DIR}/et0
+  annotations_file: annotations.json
+  corner_order:
+    - top_left
+    - top_right
+    - bottom_right
+    - bottom_left
+  white_side: bottom
+  margin: 0.2
+  extra_top: 0.0
+  board_size: 512
+  tile_size: 64
+  split_ratios: [0.7, 0.15, 0.15]
+
+model:
+  backbone: small_cnn
+  activation: relu
+  freeze: none
+  freeze_n: 0
+  init_from: null
+
+train:
+  epochs: 20
+  batch_size: 512
+  lr: 0.002
+  loss: ce
+  label_smoothing: 0.1
+  focal_gamma: 2.0
+  class_weights: null
+  augment: true
+  color_jitter: true
+  weight_decay: 0.0001
+  scheduler: cosine
+  warmup_epochs: 1
+  early_stopping:
+    patience: 5
+  amp: true
+  num_workers: 0
+  out_dir: runs/extra_top_0

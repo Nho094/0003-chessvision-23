@@ -1,0 +1,620 @@
+"""Ứng dụng desktop Tkinter cho ChessVision."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+import os
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Any
+
+import chess
+import cv2
+import numpy as np
+
+from .analysis import summarize_weak_moves
+from .app_state import AppState, DisplayState, MoveRecord
+from .board_view import load_piece_images, render_board_image, render_eval_bar
+from .board_warp import BoardCalibration, DEFAULT_CORNER_ORDER, load_calibration, save_calibration
+from .chatbot import ChessCoach
+from .decoder import MoveDecoder
+from .live import LivePipeline, _select_corners_interactive, load_model_checkpoint, open_camera, read_frame
+from .llm_ollama import make_ollama_fn
+
+WRONG_CLASSIFICATIONS = frozenset({"inaccuracy", "mistake", "blunder"})
+BOARD_SIZE = 480
+EVAL_BAR_WIDTH = 28
+PREVIEW_SIZE = (320, 180)
+POLL_INTERVAL_MS = 50
+
+
+def bgr_to_ppm_bytes(image: np.ndarray) -> bytes:
+    """Chuyển ảnh BGR uint8 sang định dạng PPM (P6) để nạp vào tk.PhotoImage."""
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    header = f"P6 {w} {h} 255\n".encode("ascii")
+    return header + rgb.tobytes()
+
+
+def _parse_legal_move(board: chess.Board, text: str) -> chess.Move | None:
+    """Phân tích chuỗi UCI hoặc SAN thành nước đi hợp lệ trên bàn cờ hiện tại."""
+    try:
+        uci_move = chess.Move.from_uci(text)
+        if uci_move in board.legal_moves:
+            return uci_move
+    except ValueError:
+        pass
+    try:
+        return board.parse_san(text)
+    except ValueError:
+        return None
+
+
+def build_coach(
+    report: Sequence[dict[str, Any]],
+    env: Mapping[str, str] | None = None,
+) -> ChessCoach:
+    """Khởi tạo ChessCoach, tự động gắn make_ollama_fn khi OLLAMA_MODEL được đặt."""
+    environ = os.environ if env is None else env
+    model_name = environ.get("OLLAMA_MODEL", "").strip()
+    if model_name:
+        host = environ.get("OLLAMA_HOST")
+        llm_fn = make_ollama_fn(model=model_name, host=host)
+        return ChessCoach(list(report), llm_fn=llm_fn)
+    return ChessCoach(list(report))
+
+
+def moves_to_report_rows(moves: Sequence[MoveRecord]) -> list[dict[str, Any]]:
+    """Chuyển danh sách MoveRecord sang dạng dict báo cáo cho ChessCoach và summarize_weak_moves."""
+    board = chess.Board()
+    rows: list[dict[str, Any]] = []
+    for rec in moves:
+        fen_before = board.fen()
+        rows.append(
+            {
+                "ply": rec.ply,
+                "move_number": rec.move_number,
+                "turn": rec.turn,
+                "fen_before": fen_before,
+                "move_uci": rec.uci,
+                "move_san": rec.san,
+                "centipawn_loss": rec.cp_loss if rec.cp_loss is not None else 0,
+                "score_before": 0,
+                "score_after": -(rec.cp_loss or 0),
+                "classification": rec.classification or "good",
+            }
+        )
+        try:
+            board.push_uci(rec.uci)
+        except ValueError:
+            break
+    return rows
+
+
+def board_at_ply(moves: Sequence[MoveRecord], ply: int) -> tuple[chess.Board, chess.Move | None]:
+    """Tái dựng bàn cờ tại nước thứ ply (1-based) và trả về (board, last_move)."""
+    board = chess.Board()
+    last_move: chess.Move | None = None
+    limit = max(0, min(int(ply), len(moves)))
+    for rec in moves[:limit]:
+        mv = chess.Move.from_uci(rec.uci)
+        if mv not in board.legal_moves:
+            break
+        board.push(mv)
+        last_move = mv
+    return board, last_move
+
+
+def format_suggestions(candidates: Sequence[dict[str, Any]], max_items: int = 3) -> list[str]:
+    """Định dạng tối đa 3 nước gợi ý kèm điểm số và chuỗi PV mở đầu."""
+    lines: list[str] = []
+    for idx, cand in enumerate(candidates[:max_items], start=1):
+        san = str(cand.get("san") or cand.get("move_uci") or "?")
+        cp = cand.get("cp")
+        score_txt = f"{cp / 100.0:+.2f}" if isinstance(cp, (int, float)) else "N/A"
+        pv = cand.get("pv_san") or [san]
+        pv_txt = " ".join(str(m) for m in pv[:4])
+        lines.append(f"{idx}. {san} ({score_txt}) — {pv_txt}")
+    return lines
+
+
+def format_game_summary(moves: Sequence[MoveRecord], coach: ChessCoach | None = None) -> str:
+    """Tạo bản tổng kết ván cờ dựa trên summarize_weak_moves và ChessCoach."""
+    if not moves:
+        return "Chưa có nước đi nào để tổng kết."
+
+    rows = moves_to_report_rows(moves)
+    weak = summarize_weak_moves(rows, top_n=5)
+    lines = [f"Tổng số nước (ply): {len(moves)}"]
+    if not weak:
+        lines.append("Chưa có nước yếu nào được ghi nhận (hãy bấm Phân tích trước nếu chưa chạy Stockfish).")
+    else:
+        lines.append("Các nước yếu cần xem lại:")
+        for item in weak:
+            turn_vi = "Trắng" if item.get("turn") == "white" else "Đen"
+            lines.append(
+                f"- Nước {item.get('move_number')} ({turn_vi}): {item.get('san')} "
+                f"[{item.get('classification')}, -{item.get('cp_loss')} cp]"
+            )
+    if coach is not None and any(r.get("classification") != "good" for r in rows):
+        lines.append("")
+        lines.append(coach.ask("Tóm tắt ván cờ này"))
+    return "\n".join(lines)
+
+
+def draw_camera_preview(
+    frame: np.ndarray | None,
+    corners: np.ndarray | None = None,
+    size: tuple[int, int] = PREVIEW_SIZE,
+) -> np.ndarray:
+    """Tạo ảnh xem trước camera kích thước nhỏ và vẽ 4 góc hiệu chuẩn nếu có."""
+    w, h = size
+    if frame is None or frame.size == 0:
+        blank = np.full((h, w, 3), 30, dtype=np.uint8)
+        cv2.putText(
+            blank,
+            "No camera",
+            (max(10, w // 4), h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (180, 180, 180),
+            1,
+            cv2.LINE_AA,
+        )
+        return blank
+
+    src_h, src_w = frame.shape[:2]
+    preview = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+    if corners is not None and len(corners) == 4 and src_w > 0 and src_h > 0:
+        sx = w / float(src_w)
+        sy = h / float(src_h)
+        pts = np.round(np.asarray(corners, dtype=np.float32) * np.array([sx, sy], dtype=np.float32)).astype(np.int32)
+        cv2.polylines(preview, [pts.reshape((-1, 1, 2))], isClosed=True, color=(0, 220, 0), thickness=2)
+        for idx, (px, py) in enumerate(pts):
+            cv2.circle(preview, (int(px), int(py)), 4, (0, 0, 255), -1)
+            cv2.putText(
+                preview,
+                str(idx + 1),
+                (int(px) + 5, int(py) - 5),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (0, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+    return preview
+
+
+class ChessVisionApp:
+    """Giao diện Tkinter chính nối AppState, board_view, ChessCoach và camera."""
+
+    def __init__(
+        self,
+        root: tk.Tk,
+        app_state: AppState,
+        cap: Any | None = None,
+        calibration_path: str | Path = "calibration.json",
+        pieces_dir: str | Path = Path("assets/pieces"),
+        env: Mapping[str, str] | None = None,
+        auto_poll: bool = True,
+    ) -> None:
+        self.root = root
+        self.app_state = app_state
+        self.cap = cap
+        self.calibration_path = Path(calibration_path)
+        self.pieces_dir = Path(pieces_dir)
+        self._env = env
+
+        self.piece_images = load_piece_images(self.pieces_dir, size=BOARD_SIZE)
+        self._pieces_warning: str | None = (
+            None
+            if self.piece_images is not None
+            else f"Thiếu ảnh quân cờ tại {self.pieces_dir} (dùng hình thay thế)"
+        )
+
+        self.flipped: bool = False
+        self.selected_ply: int | None = None
+        self.last_frame: np.ndarray | None = None
+        self.last_state: DisplayState = app_state.snapshot()
+        self.coach: ChessCoach = build_coach([], env=self._env)
+
+        self._board_photo: Any | None = None
+        self._eval_photo: Any | None = None
+        self._cam_photo: Any | None = None
+        self._after_id: str | None = None
+
+        self.show_suggestions_var = tk.BooleanVar(master=self.root, value=True)
+        self.status_var = tk.StringVar(master=self.root, value="Trạng thái: sẵn sàng")
+        self.chat_input_var = tk.StringVar(master=self.root, value="")
+
+        self._build_ui()
+        self.refresh_display(self.last_state)
+
+        if auto_poll:
+            self._schedule_poll()
+
+    def _build_ui(self) -> None:
+        self.root.title("ChessVision")
+        main = ttk.Frame(self.root, padding=8)
+        main.pack(fill=tk.BOTH, expand=True)
+
+        # Cột trái: bàn cờ ảo + thanh eval dọc + ảnh camera nhỏ có vẽ 4 góc
+        left = ttk.Frame(main)
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+
+        board_row = ttk.Frame(left)
+        board_row.pack(side=tk.TOP)
+
+        self.eval_label = tk.Label(board_row, bg="#222222")
+        self.eval_label.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.board_label = tk.Label(board_row, bg="#222222")
+        self.board_label.pack(side=tk.LEFT)
+
+        cam_frame = ttk.LabelFrame(left, text="Camera (4 góc)")
+        cam_frame.pack(side=tk.TOP, pady=(8, 0), fill=tk.X)
+        self.camera_label = tk.Label(cam_frame, bg="#1e1e1e")
+        self.camera_label.pack(padx=4, pady=4)
+
+        # Cột phải: nút điều khiển, thanh trạng thái, danh sách nước, gợi ý, chatbot
+        right = ttk.Frame(main)
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        btn_frame = ttk.Frame(right)
+        btn_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        buttons = [
+            ("Chọn 4 góc", self.on_calibrate),
+            ("Hoàn tác", self.on_undo),
+            ("Lật bàn", self.on_flip),
+            ("Ván mới", self.on_new_game),
+            ("Lưu PGN", self.on_save_pgn),
+            ("Phân tích", self.on_analyze),
+            ("Tổng kết ván", self.on_summary),
+        ]
+        self.buttons: dict[str, ttk.Button] = {}
+        for idx, (label, cmd) in enumerate(buttons):
+            btn = ttk.Button(btn_frame, text=label, command=cmd)
+            btn.grid(row=idx // 4, column=idx % 4, padx=2, pady=2, sticky="ew")
+            self.buttons[label] = btn
+
+        status_bar = ttk.Label(right, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w", padding=4)
+        status_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+
+        # Danh sách nước đi (nước sai tô đỏ, bấm vào xem lại thế cờ)
+        moves_frame = ttk.LabelFrame(right, text="Danh sách nước đi")
+        moves_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=False, pady=(0, 6))
+        self.moves_listbox = tk.Listbox(moves_frame, height=8, exportselection=False)
+        self.moves_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4, pady=4)
+        self.moves_listbox.bind("<<ListboxSelect>>", self.on_select_move)
+
+        # Bảng gợi ý nước đi (tối đa 3 nước + checkbox bật/tắt mặc định bật)
+        sugg_frame = ttk.LabelFrame(right, text="Gợi ý (Suggestions)")
+        sugg_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        self.suggestions_check = ttk.Checkbutton(
+            sugg_frame,
+            text="Hiển thị gợi ý",
+            variable=self.show_suggestions_var,
+            command=self.on_toggle_suggestions,
+        )
+        self.suggestions_check.pack(anchor="w", padx=4, pady=(2, 0))
+        self.suggestions_text = tk.Text(sugg_frame, height=4, state=tk.DISABLED, wrap=tk.WORD)
+        self.suggestions_text.pack(fill=tk.X, padx=4, pady=4)
+
+        # Khung chatbot
+        chat_frame = ttk.LabelFrame(right, text="Chatbot phân tích")
+        chat_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.chat_log = tk.Text(chat_frame, height=9, state=tk.DISABLED, wrap=tk.WORD)
+        self.chat_log.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        chat_input_row = ttk.Frame(chat_frame)
+        chat_input_row.pack(fill=tk.X, padx=4, pady=(0, 4))
+        self.chat_entry = ttk.Entry(chat_input_row, textvariable=self.chat_input_var)
+        self.chat_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.chat_entry.bind("<Return>", lambda _e: self.on_send_chat())
+        self.send_button = ttk.Button(chat_input_row, text="Gửi", command=self.on_send_chat)
+        self.send_button.pack(side=tk.LEFT)
+
+    def _schedule_poll(self) -> None:
+        self._after_id = self.root.after(POLL_INTERVAL_MS, self._poll_camera)
+
+    def _poll_camera(self) -> None:
+        if self.cap is not None:
+            try:
+                frame = read_frame(self.cap)
+                self.last_frame = frame
+                state = self.app_state.tick(frame)
+                self.refresh_display(state)
+            except Exception as exc:
+                self.status_var.set(f"Lỗi camera: {exc}")
+        else:
+            self.refresh_display(self.app_state.snapshot())
+        self._schedule_poll()
+
+    def _set_text_widget(self, widget: tk.Text, content: str) -> None:
+        widget.configure(state=tk.NORMAL)
+        widget.delete("1.0", tk.END)
+        widget.insert(tk.END, content)
+        widget.configure(state=tk.DISABLED)
+
+    def append_chat(self, speaker: str, message: str) -> None:
+        """Thêm một dòng hội thoại vào khung chatbot."""
+        self.chat_log.configure(state=tk.NORMAL)
+        self.chat_log.insert(tk.END, f"{speaker}: {message}\n\n")
+        self.chat_log.see(tk.END)
+        self.chat_log.configure(state=tk.DISABLED)
+
+    def _sync_coach(self, moves: Sequence[MoveRecord]) -> None:
+        self.coach = build_coach(moves_to_report_rows(moves), env=self._env)
+
+    def refresh_display(self, state: DisplayState) -> None:
+        """Cập nhật toàn bộ bàn cờ, thanh eval, camera preview, danh sách nước và gợi ý."""
+        self.last_state = state
+        if self.selected_ply is not None and self.selected_ply > len(state.moves):
+            self.selected_ply = None
+
+        if self.selected_ply is not None:
+            board, last_mv = board_at_ply(state.moves, self.selected_ply)
+        else:
+            board = chess.Board(state.fen)
+            last_mv = chess.Move.from_uci(state.moves[-1].uci) if state.moves else None
+
+        wrong_moves: list[str] = []
+        if self.selected_ply is not None and 1 <= self.selected_ply <= len(state.moves):
+            rec = state.moves[self.selected_ply - 1]
+            if rec.classification in WRONG_CLASSIFICATIONS:
+                wrong_moves.append(rec.uci)
+        elif state.moves and state.moves[-1].classification in WRONG_CLASSIFICATIONS:
+            wrong_moves.append(state.moves[-1].uci)
+
+        arrows: list[str] = []
+        if self.selected_ply is None and self.show_suggestions_var.get() and state.candidates:
+            top_uci = state.candidates[0].get("move_uci")
+            if top_uci:
+                arrows.append(str(top_uci))
+
+        board_img = render_board_image(
+            board,
+            last_move=last_mv,
+            flipped=self.flipped,
+            size=BOARD_SIZE,
+            wrong_moves=wrong_moves or None,
+            arrows=arrows or None,
+            piece_images=self.piece_images,
+        )
+        win_pct = 50.0 if state.win_pct is None else state.win_pct
+        eval_img = render_eval_bar(win_pct, height=BOARD_SIZE, flipped=self.flipped, width=EVAL_BAR_WIDTH)
+
+        corners = (
+            self.app_state.pipeline.calibration.corners
+            if self.app_state.pipeline.calibration is not None
+            else None
+        )
+        cam_img = draw_camera_preview(self.last_frame, corners=corners, size=PREVIEW_SIZE)
+
+        self._board_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(board_img))
+        self.board_label.configure(image=self._board_photo)
+
+        self._eval_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(eval_img))
+        self.eval_label.configure(image=self._eval_photo)
+
+        self._cam_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(cam_img))
+        self.camera_label.configure(image=self._cam_photo)
+
+        # Cập nhật danh sách nước đi và tô đỏ nước sai
+        self.moves_listbox.delete(0, tk.END)
+        for idx, rec in enumerate(state.moves):
+            prefix = f"{rec.move_number}." if rec.turn == "white" else f"{rec.move_number}..."
+            tag = f" [{rec.classification}]" if rec.classification in WRONG_CLASSIFICATIONS else ""
+            self.moves_listbox.insert(tk.END, f"{prefix} {rec.san}{tag}")
+            if rec.classification in WRONG_CLASSIFICATIONS:
+                self.moves_listbox.itemconfig(idx, fg="red")
+
+        # Cập nhật bảng gợi ý
+        if not self.show_suggestions_var.get():
+            self._set_text_widget(self.suggestions_text, "Gợi ý đang tắt.")
+        else:
+            lines = format_suggestions(state.candidates, max_items=3)
+            self._set_text_widget(
+                self.suggestions_text,
+                "\n".join(lines) if lines else "Chưa có gợi ý từ engine.",
+            )
+
+        # Cập nhật thanh trạng thái
+        status_parts = [f"Trạng thái: {state.status}"]
+        if state.last_move:
+            status_parts.append(f"Nước gần nhất: {state.last_move}")
+        if self.selected_ply is not None:
+            status_parts.append(f"Đang xem ply {self.selected_ply}")
+        if state.warning:
+            status_parts.append(f"Cảnh báo: {state.warning}")
+        if self._pieces_warning:
+            status_parts.append(f"Cảnh báo: {self._pieces_warning}")
+        self.status_var.set(" | ".join(status_parts))
+
+    # --- Các callback nút bấm và sự kiện UI ---
+
+    def on_select_move(self, _event: Any = None) -> None:
+        """Hiển thị thế cờ tại nước đi được người dùng bấm chọn."""
+        sel = self.moves_listbox.curselection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        self.selected_ply = idx + 1
+        self.refresh_display(self.last_state)
+
+    def on_toggle_suggestions(self) -> None:
+        """Bật/tắt hiển thị gợi ý nước đi."""
+        self.refresh_display(self.last_state)
+
+    def on_calibrate(self) -> None:
+        """Chọn 4 góc trực tiếp bằng chuột trên khung camera (hoặc nhập tọa độ khi chạy không camera)."""
+        if self.last_frame is not None and self.last_frame.size > 0:
+            try:
+                cal = _select_corners_interactive(self.last_frame)
+            except Exception as exc:
+                messagebox.showerror("Lỗi hiệu chuẩn", str(exc), parent=self.root)
+                return
+            if cal is None:
+                return
+            self.app_state.pipeline.set_calibration(cal)
+            save_calibration(cal, self.calibration_path)
+            self.status_var.set(f"Đã lưu hiệu chuẩn 4 góc vào {self.calibration_path}")
+            self.refresh_display(self.app_state.snapshot())
+            return
+
+        raw = simpledialog.askstring(
+            "Chọn 4 góc",
+            "Nhập 4 góc x1,y1;x2,y2;x3,y3;x4,y4 (TL;TR;BR;BL):",
+            parent=self.root,
+        )
+        if not raw:
+            return
+        try:
+            pts = []
+            for pair in raw.split(";"):
+                xs, ys = pair.strip().split(",")
+                pts.append([float(xs), float(ys)])
+            if len(pts) != 4:
+                raise ValueError("Cần đúng 4 cặp tọa độ.")
+            cal = BoardCalibration(
+                corners=np.asarray(pts, dtype=np.float32),
+                corner_order=DEFAULT_CORNER_ORDER,
+                white_side="bottom",
+            )
+            self.app_state.pipeline.set_calibration(cal)
+            save_calibration(cal, self.calibration_path)
+            self.status_var.set(f"Đã lưu hiệu chuẩn 4 góc vào {self.calibration_path}")
+            self.refresh_display(self.app_state.snapshot())
+        except Exception as exc:
+            messagebox.showerror("Lỗi hiệu chuẩn", str(exc), parent=self.root)
+
+    def on_undo(self) -> None:
+        """Hoàn tác nước đi gần nhất."""
+        self.selected_ply = None
+        self.app_state.undo()
+        self.refresh_display(self.app_state.snapshot())
+
+    def on_flip(self) -> None:
+        """Lật hướng bàn cờ 180 độ."""
+        self.flipped = not self.flipped
+        self.app_state.flip()
+        self.refresh_display(self.app_state.snapshot())
+
+    def on_new_game(self) -> None:
+        """Bắt đầu ván mới (tự lưu PGN nếu đã có nước đi)."""
+        self.selected_ply = None
+        self.app_state.reset()
+        self.refresh_display(self.app_state.snapshot())
+
+    def on_save_pgn(self) -> Path | None:
+        """Lưu ván cờ hiện tại ra file PGN."""
+        target = filedialog.asksaveasfilename(
+            parent=self.root,
+            defaultextension=".pgn",
+            filetypes=[("PGN files", "*.pgn"), ("All files", "*.*")],
+        )
+        if not target:
+            return None
+        saved = self.app_state.save_pgn(target)
+        self.status_var.set(f"Đã lưu PGN: {saved}")
+        return saved
+
+    def on_analyze(self) -> None:
+        """Yêu cầu chạy phân tích Stockfish toàn ván ở nền."""
+        fut = self.app_state.request_analysis()
+        if fut is None:
+            self.status_var.set("Chưa có nước đi để phân tích.")
+        else:
+            self.status_var.set("Đang phân tích ván cờ bằng Stockfish...")
+
+    def on_summary(self) -> str:
+        """Tổng kết ván cờ và hiển thị vào khung chatbot."""
+        state = self.app_state.snapshot()
+        self._sync_coach(state.moves)
+        summary = format_game_summary(state.moves, coach=self.coach)
+        self.append_chat("Tổng kết ván", summary)
+        return summary
+
+    def on_send_chat(self) -> str:
+        """Gửi câu hỏi tới ChessCoach, hoặc đi nước cờ nếu đầu vào là nước UCI/SAN hợp lệ."""
+        question = self.chat_input_var.get().strip()
+        if not question:
+            return ""
+        self.chat_input_var.set("")
+        state = self.app_state.snapshot()
+        move = _parse_legal_move(chess.Board(state.fen), question)
+        if move is not None:
+            self.selected_ply = None
+            record = self.app_state.push_uci(move.uci())
+            self.refresh_display(self.app_state.snapshot())
+            reply = f"Đã đi nước {record.san} ({record.uci})."
+            self.append_chat("Bạn", question)
+            self.append_chat("Hệ thống", reply)
+            return reply
+        self._sync_coach(state.moves)
+        self.append_chat("Bạn", question)
+        answer = self.coach.ask(question)
+        self.append_chat("Coach", answer)
+        return answer
+
+    def close(self) -> None:
+        """Dừng vòng lặp poll, đóng camera và AppState."""
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+        self.app_state.close()
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Đọc tham số dòng lệnh; chỉ yêu cầu --checkpoint theo quy ước checkpoint."""
+    parser = argparse.ArgumentParser(description="ChessVision Tkinter desktop app")
+    parser.add_argument("--checkpoint", type=Path, required=True, help="Đường dẫn file model.pt")
+    parser.add_argument("--camera", default="0", help="Chỉ số camera hoặc đường dẫn video")
+    parser.add_argument("--calibration", type=Path, default=Path("calibration.json"))
+    parser.add_argument("--stockfish", type=Path, default=None)
+    parser.add_argument("--games-dir", type=Path, default=Path("games"))
+    parser.add_argument("--pieces-dir", type=Path, default=Path("assets/pieces"), help="Thư mục chứa 12 ảnh PNG quân cờ")
+    parser.add_argument("--fen", type=str, default=None, help="FEN thế cờ bắt đầu (mặc định thế xuất phát)")
+    parser.add_argument("--margin-threshold", type=float, default=1.0, help="Ngưỡng biên độ log-prob cho MoveDecoder")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Điểm vào CLI cho ứng dụng Tkinter ChessVision."""
+    args = parse_args(argv)
+    model = load_model_checkpoint(args.checkpoint)
+    calibration = load_calibration(args.calibration) if args.calibration.is_file() else None
+    decoder = MoveDecoder(margin_threshold=args.margin_threshold)
+    pipeline = LivePipeline(model=model, calibration=calibration, decoder=decoder, start_fen=args.fen)
+    app_state = AppState(
+        pipeline=pipeline,
+        games_dir=args.games_dir,
+        stockfish_path=args.stockfish,
+    )
+    cam_source: int | str = int(args.camera) if str(args.camera).isdigit() else str(args.camera)
+    cap, _ = open_camera(cam_source)
+
+    root = tk.Tk()
+    app = ChessVisionApp(
+        root,
+        app_state,
+        cap=cap,
+        calibration_path=args.calibration,
+        pieces_dir=args.pieces_dir,
+    )
+    root.protocol("WM_DELETE_WINDOW", lambda: (app.close(), root.destroy()))
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

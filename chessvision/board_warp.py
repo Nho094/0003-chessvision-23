@@ -185,7 +185,12 @@ def save_calibration(calibration: BoardCalibration, path: str | Path) -> Path:
 def load_calibration(path: str | Path) -> BoardCalibration:
     """Đọc BoardCalibration từ file JSON."""
     source = Path(path)
-    data = json.loads(source.read_text(encoding="utf-8"))
+    if not source.is_file():
+        raise FileNotFoundError(f"Calibration file not found: {source}")
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in calibration file {source}: {exc}") from exc
     if not isinstance(data, Mapping):
         raise ValueError("calibration.json must contain a JSON object")
     return BoardCalibration.from_dict(data)
