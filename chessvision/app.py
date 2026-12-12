@@ -954,11 +954,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         env=app_env,
     )
     sf_label = str(resolved_stockfish or os.environ.get("STOCKFISH_PATH") or "chưa cài")
-    llm_label = "câu mẫu (offline)"
     eng_info = f"{sf_cfg.engine.threads} luồng, {sf_cfg.engine.hash_mb}MB Hash, depth 24"
     app.append_chat(
         "Hệ thống",
-        f"Sẵn sàng! Vision: {infer_device.upper()} | Stockfish: {sf_label} ({eng_info}) | Chatbot: {llm_label}.\n"
+        f"Sẵn sàng! Vision: {infer_device.upper()} | Stockfish: {sf_label} ({eng_info}).\n"
         "Gợi ý tối đa sức mạnh đang bật. Khi chơi xong (hoặc giữa ván), bấm 'Tổng kết ván' "
         "hoặc gõ câu hỏi phân tích.",
     )
