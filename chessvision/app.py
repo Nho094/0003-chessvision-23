@@ -26,7 +26,6 @@ from .chatbot import ChessCoach
 from .decoder import MoveDecoder, board_to_states
 from .gui_finetune import FineTuneDialog
 from .live import LivePipeline, _select_corners_interactive, load_model_checkpoint, open_camera, read_frame
-from .llm_ollama import detect_ollama_model, make_ollama_fn
 
 WRONG_CLASSIFICATIONS = frozenset({"inaccuracy", "mistake", "blunder"})
 BOARD_SIZE = 480
@@ -61,13 +60,8 @@ def build_coach(
     report: Sequence[dict[str, Any]],
     env: Mapping[str, str] | None = None,
 ) -> ChessCoach:
-    """Khởi tạo ChessCoach, tự động gắn make_ollama_fn khi OLLAMA_MODEL được đặt."""
-    environ = os.environ if env is None else env
-    model_name = environ.get("OLLAMA_MODEL", "").strip()
-    if model_name:
-        host = environ.get("OLLAMA_HOST")
-        llm_fn = make_ollama_fn(model=model_name, host=host)
-        return ChessCoach(list(report), llm_fn=llm_fn)
+    """Khởi tạo ChessCoach dùng câu mẫu từ dữ liệu Stockfish."""
+    _ = env
     return ChessCoach(list(report))
 
 
@@ -891,12 +885,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--pieces-dir", type=Path, default=Path("assets/pieces"), help="Thư mục chứa 12 ảnh PNG quân cờ")
     parser.add_argument("--fen", type=str, default=None, help="FEN thế cờ bắt đầu (mặc định thế xuất phát)")
     parser.add_argument("--margin-threshold", type=float, default=2.0, help="Ngưỡng biên độ log-prob cho MoveDecoder")
-    parser.add_argument(
-        "--ollama-model",
-        type=str,
-        default=None,
-        help="Model Ollama cục bộ cho Chatbot (mặc định: llama3.2:3b, hoặc 'none' để tắt)",
-    )
     return parser.parse_args(argv)
 
 
@@ -942,16 +930,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             resolved_stockfish = Path(found_sf)
 
     app_env = dict(os.environ)
-    if args.ollama_model is not None:
-        cleaned = args.ollama_model.strip()
-        if cleaned.lower() in {"", "none", "off", "0", "false"}:
-            app_env["OLLAMA_MODEL"] = ""
-        else:
-            app_env["OLLAMA_MODEL"] = cleaned
-    elif not app_env.get("OLLAMA_MODEL", "").strip():
-        detected = detect_ollama_model(host=app_env.get("OLLAMA_HOST"))
-        if detected:
-            app_env["OLLAMA_MODEL"] = detected
 
     has_sf = resolved_stockfish is not None or bool(os.environ.get("STOCKFISH_PATH", "").strip())
     sf_cfg = optimal_analysis_config()
@@ -976,7 +954,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         env=app_env,
     )
     sf_label = str(resolved_stockfish or os.environ.get("STOCKFISH_PATH") or "chưa cài")
-    llm_label = app_env.get("OLLAMA_MODEL") or "câu mẫu (offline)"
+    llm_label = "câu mẫu (offline)"
     eng_info = f"{sf_cfg.engine.threads} luồng, {sf_cfg.engine.hash_mb}MB Hash, depth 24"
     app.append_chat(
         "Hệ thống",

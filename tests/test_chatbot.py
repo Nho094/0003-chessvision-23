@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import chess
 
-from chessvision.chatbot import ChessCoach, validate_llm_answer
+from chessvision.chatbot import ChessCoach
 
 
 def _sample_report() -> list[dict]:
@@ -163,61 +163,3 @@ def test_empty_report_handled_gracefully() -> None:
     coach = ChessCoach([])
     ans = coach.ask("Tóm tắt ván cờ")
     assert "Chưa có dữ liệu" in ans
-
-
-def test_validate_llm_answer_rules() -> None:
-    assert validate_llm_answer(
-        "Nước Ke7 mất 350 cp, nên đi Nc6.",
-        allowed_moves=["Ke7", "Nc6"],
-        allowed_numbers=[350],
-    )
-    # Nước SAN bịa (Nf6 không nằm trong allowed_moves)
-    assert not validate_llm_answer(
-        "Nước Ke7 mất 350 cp, nên đi Nf6.",
-        allowed_moves=["Ke7", "Nc6"],
-        allowed_numbers=[350],
-    )
-    # Con số bịa (500 không nằm trong allowed_numbers)
-    assert not validate_llm_answer(
-        "Nước Ke7 mất 500 cp, nên đi Nc6.",
-        allowed_moves=["Ke7", "Nc6"],
-        allowed_numbers=[350],
-    )
-    # Chuỗi rỗng
-    assert not validate_llm_answer("   ", allowed_moves=["Ke7"], allowed_numbers=[350])
-
-
-def test_llm_fn_valid_and_fallbacks() -> None:
-    report = _sample_report()
-    template = ChessCoach(report).ask("Nước tệ nhất là gì?")
-
-    captured_prompts: list[str] = []
-
-    def good_llm(prompt: str) -> str:
-        captured_prompts.append(prompt)
-        return "Nước yếu nhất là Ke7 (mất 350 cp), bạn nên chọn Nc6."
-
-    coach_ok = ChessCoach(report, llm_fn=good_llm)
-    ans_ok = coach_ok.ask("Nước tệ nhất là gì?")
-    assert ans_ok == "Nước yếu nhất là Ke7 (mất 350 cp), bạn nên chọn Nc6."
-    assert len(captured_prompts) == 1
-    assert "350" in captured_prompts[0] and "Ke7" in captured_prompts[0]
-
-    # LLM bịa nước đi -> fallback về template
-    coach_bad_move = ChessCoach(report, llm_fn=lambda _p: "Nên đi Bb5 thay vì Ke7 (mất 350 cp).")
-    assert coach_bad_move.ask("Nước tệ nhất là gì?") == template
-
-    # LLM bịa con số -> fallback về template
-    coach_bad_num = ChessCoach(report, llm_fn=lambda _p: "Nước Ke7 mất 999 cp.")
-    assert coach_bad_num.ask("Nước tệ nhất là gì?") == template
-
-    # LLM trả về rỗng -> fallback về template
-    coach_empty = ChessCoach(report, llm_fn=lambda _p: "   ")
-    assert coach_empty.ask("Nước tệ nhất là gì?") == template
-
-    # LLM ném ngoại lệ -> fallback về template
-    def failing_llm(_p: str) -> str:
-        raise RuntimeError("LLM offline")
-
-    coach_err = ChessCoach(report, llm_fn=failing_llm)
-    assert coach_err.ask("Nước tệ nhất là gì?") == template

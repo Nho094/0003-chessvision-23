@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-import json
 import math
 import re
 from typing import Any
@@ -45,78 +43,12 @@ SAMPLE_QUESTIONS: tuple[str, ...] = (
     "Những nước yếu nào cần xem lại?",
 )
 
-# Nhận diện ký hiệu SAN (nhập thành, đi quân, ăn tốt, đi tốt, phong cấp, chiếu/chiếu hết).
-_SAN_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_])"
-    r"(?:O-O-O|O-O|0-0-0|0-0|"
-    r"[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|"
-    r"[a-h]x[a-h][1-8](?:=[QRBN])?[+#]?|"
-    r"[a-h][1-8](?:=[QRBN])?[+#]?)"
-    r"(?![A-Za-z0-9_])"
-)
-
-_NUMBER_PATTERN = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
-
-
 def _normalize_vi(text: str) -> str:
     """Bỏ dấu tiếng Việt, chuyển chữ thường và gọn khoảng trắng để so khớp từ khóa."""
     replaced = text.replace("đ", "d").replace("Đ", "D")
     decomposed = unicodedata.normalize("NFD", replaced)
     stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return " ".join(stripped.lower().split())
-
-
-def _extract_san_moves(text: str) -> list[str]:
-    """Trích xuất mọi ký hiệu nước đi SAN xuất hiện trong câu trả lời."""
-    return _SAN_PATTERN.findall(text)
-
-
-def _extract_numbers(text: str) -> list[str]:
-    """Trích xuất mọi con số trong văn bản sau khi đã loại bỏ ký hiệu SAN."""
-    masked = _SAN_PATTERN.sub(" ", text)
-    return _NUMBER_PATTERN.findall(masked)
-
-
-def validate_llm_answer(
-    answer: str,
-    allowed_moves: Iterable[str],
-    allowed_numbers: Iterable[int | float | str],
-) -> bool:
-    """Kiểm tra câu trả lời LLM: mọi nước SAN và con số đều phải nằm trong dữ liệu cho phép."""
-    if not isinstance(answer, str) or not answer.strip():
-        return False
-
-    allowed_exact: set[str] = set()
-    allowed_base: set[str] = set()
-    for mv in allowed_moves:
-        if not mv:
-            continue
-        clean = str(mv).strip()
-        allowed_exact.add(clean)
-        allowed_base.add(clean.rstrip("+#"))
-
-    for mv in _extract_san_moves(answer):
-        if mv not in allowed_exact and mv.rstrip("+#") not in allowed_base:
-            return False
-
-    allowed_num_values: set[float] = set()
-    for num in allowed_numbers:
-        if num is None or isinstance(num, bool):
-            continue
-        try:
-            allowed_num_values.add(round(float(num), 4))
-        except (TypeError, ValueError):
-            continue
-
-    for raw_num in _extract_numbers(answer):
-        try:
-            val = round(float(raw_num), 4)
-        except ValueError:
-            return False
-        if val not in allowed_num_values:
-            return False
-
-    return True
 
 
 def _move_accuracy(cp_before: int, cp_after: int) -> float:
@@ -229,39 +161,16 @@ class ChessCoach:
     def __init__(
         self,
         report: list[dict[str, Any]] | list[MoveAnalysis],
-        llm_fn: Callable[[str], str] | None = None,
     ) -> None:
         self.rows: list[dict[str, Any]] = [_normalize_row(item) for item in report]
-        self.llm_fn = llm_fn
 
     def ask(self, text: str) -> str:
-        """Trả lời câu hỏi tiếng Việt về ván cờ, ưu tiên template hoặc LLM có kiểm định."""
+        """Trả lời câu hỏi tiếng Việt về ván cờ dựa trên câu mẫu từ dữ liệu Stockfish."""
         if not self.rows:
             return "Chưa có dữ liệu phân tích ván cờ để trả lời."
 
         norm = _normalize_vi(text)
-        template, allowed_moves, allowed_numbers, payload = self._dispatch(norm)
-
-        if self.llm_fn is None:
-            return template
-
-        prompt = (
-            "Bạn là trợ lý phân tích cờ vua. Chỉ diễn đạt lại câu trả lời sau bằng tiếng Việt "
-            "tự nhiên, ngắn gọn, CHỈ dùng đúng các nước đi và con số có trong dữ liệu engine. "
-            "Không thêm nước đi hay con số mới.\n"
-            f"Dữ liệu: {json.dumps(payload, ensure_ascii=False)}\n"
-            f"Bản nháp: {template}"
-        )
-        try:
-            llm_answer = self.llm_fn(prompt)
-        except Exception:
-            return template
-
-        if isinstance(llm_answer, str):
-            llm_answer = re.sub(r"<think>.*?</think>", "", llm_answer, flags=re.DOTALL).strip()
-
-        if validate_llm_answer(llm_answer, allowed_moves, allowed_numbers):
-            return llm_answer.strip()
+        template, _, _, _ = self._dispatch(norm)
         return template
 
     def _dispatch(self, norm: str) -> tuple[str, set[str], set[float], dict[str, Any]]:

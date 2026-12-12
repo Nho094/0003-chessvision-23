@@ -144,25 +144,10 @@ def _make_app_state(tmp_path: Path) -> AppState:
     )
 
 
-def test_ollama_env_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Không có OLLAMA_MODEL -> llm_fn là None; có OLLAMA_MODEL -> gọi make_ollama_fn."""
-    coach_plain = app_mod.build_coach([], env={})
-    assert coach_plain.llm_fn is None
-
-    called: dict[str, Any] = {}
-
-    def _fake_make_ollama_fn(model: str | None = None, host: str | None = None):
-        called["model"] = model
-        called["host"] = host
-        return lambda prompt: f"mock:{prompt[:10]}"
-
-    monkeypatch.setattr(app_mod, "make_ollama_fn", _fake_make_ollama_fn)
-    coach_ollama = app_mod.build_coach(
-        [],
-        env={"OLLAMA_MODEL": "qwen2.5:7b", "OLLAMA_HOST": "127.0.0.1:11434"},
-    )
-    assert coach_ollama.llm_fn is not None
-    assert called == {"model": "qwen2.5:7b", "host": "127.0.0.1:11434"}
+def test_build_coach_returns_chess_coach() -> None:
+    """build_coach trả về ChessCoach dùng câu mẫu từ dữ liệu Stockfish."""
+    coach = app_mod.build_coach([], env={})
+    assert "Chưa có dữ liệu" in coach.ask("Tóm tắt ván cờ")
 
 
 def test_helpers_board_suggestions_and_preview() -> None:
@@ -592,8 +577,3 @@ def test_moves_to_report_rows_preserves_stockfish_fields() -> None:
     ans = coach.ask("Nước 1 Đen nên đi gì tốt hơn?")
     assert "e5" in ans
     assert "160" in ans
-
-
-def test_parse_args_ollama_model() -> None:
-    args = app_mod.parse_args(["--checkpoint", "model.pt", "--ollama-model", "llama3.2:3b"])
-    assert args.ollama_model == "llama3.2:3b"
