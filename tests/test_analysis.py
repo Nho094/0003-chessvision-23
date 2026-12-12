@@ -299,6 +299,8 @@ def test_stockfish_startup_and_runtime_failures(
 ) -> None:
     """Bắt lỗi khi thiếu STOCKFISH_PATH, không khởi chạy được hoặc lỗi lúc phân tích."""
     monkeypatch.delenv("STOCKFISH_PATH", raising=False)
+    monkeypatch.setattr("chessvision.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("chessvision.paths.shutil.which", lambda _name: None)
     with pytest.raises(FileNotFoundError):
         resolve_stockfish_path()
 
@@ -332,6 +334,8 @@ def test_engine_not_found_error_and_open_engine_always_closes(
 ) -> None:
     """EngineNotFoundError khi thiếu/sai STOCKFISH_PATH và luôn đóng engine khi lỗi."""
     monkeypatch.delenv("STOCKFISH_PATH", raising=False)
+    monkeypatch.setattr("chessvision.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("chessvision.paths.shutil.which", lambda _name: None)
     with pytest.raises(EngineNotFoundError, match="STOCKFISH_PATH"):
         resolve_stockfish_path()
 

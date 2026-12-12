@@ -18,7 +18,9 @@ import chess.engine
 import chess.pgn
 import yaml
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "analysis.yaml"
+from .paths import analysis_config_path, find_stockfish
+
+DEFAULT_CONFIG_PATH = analysis_config_path()
 
 
 class EngineNotFoundError(FileNotFoundError):
@@ -172,24 +174,37 @@ def load_pgn_game(pgn_path: str | Path) -> chess.pgn.Game:
 
 
 def resolve_stockfish_path(stockfish_path: str | Path | None = None) -> str:
-    """Xác định đường dẫn binary Stockfish từ tham số hoặc biến môi trường STOCKFISH_PATH."""
-    raw = str(stockfish_path) if stockfish_path is not None else os.environ.get("STOCKFISH_PATH", "")
-    raw = raw.strip()
-    if not raw:
-        raise EngineNotFoundError(
-            "Thiếu đường dẫn Stockfish: đặt biến môi trường STOCKFISH_PATH "
-            "hoặc truyền tham số stockfish_path"
-        )
+    """Xác định đường dẫn binary Stockfish từ tham số, STOCKFISH_PATH, cạnh executable hoặc PATH."""
+    if stockfish_path is not None:
+        raw = str(stockfish_path).strip()
+        if not raw:
+            raise EngineNotFoundError(
+                "Thiếu đường dẫn Stockfish: đặt biến môi trường STOCKFISH_PATH "
+                "hoặc truyền tham số stockfish_path"
+            )
+        candidate = Path(raw)
+        if candidate.is_file():
+            return str(candidate)
+        found = shutil.which(raw)
+        if found:
+            return found
+        raise EngineNotFoundError(f"Không tìm thấy binary Stockfish: {raw}")
 
-    candidate = Path(raw)
-    if candidate.is_file():
-        return str(candidate)
+    found_path = find_stockfish()
+    if found_path is not None:
+        return str(found_path)
 
-    found = shutil.which(raw)
-    if found:
-        return found
+    env_raw = os.environ.get("STOCKFISH_PATH", "").strip()
+    if env_raw:
+        found = shutil.which(env_raw)
+        if found:
+            return found
+        raise EngineNotFoundError(f"Không tìm thấy binary Stockfish: {env_raw}")
 
-    raise EngineNotFoundError(f"Không tìm thấy binary Stockfish: {raw}")
+    raise EngineNotFoundError(
+        "Thiếu đường dẫn Stockfish: đặt biến môi trường STOCKFISH_PATH, "
+        "đặt stockfish.exe cạnh ứng dụng hoặc truyền tham số stockfish_path"
+    )
 
 
 def configure_engine_options(

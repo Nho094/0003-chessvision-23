@@ -305,9 +305,11 @@ def _write_dummy_pieces(folder: Path) -> None:
 
 
 def test_parse_args_pieces_dir() -> None:
-    """--pieces-dir mặc định là assets/pieces và hỗ trợ truyền đường dẫn tùy chỉnh."""
+    """--pieces-dir mặc định trỏ tới assets/pieces qua paths.py và hỗ trợ truyền đường dẫn tùy chỉnh."""
+    from chessvision.paths import assets_pieces_dir
+
     args_default = app_mod.parse_args(["--checkpoint", "model.pt"])
-    assert args_default.pieces_dir == Path("assets/pieces")
+    assert args_default.pieces_dir == assets_pieces_dir()
     assert args_default.fen is None
 
     custom_fen = "4k3/4P3/8/8/8/8/8/4K3 w - - 0 1"

@@ -8,7 +8,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import os
 from pathlib import Path
 import queue
-import shutil
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
@@ -26,6 +25,14 @@ from .chatbot import ChessCoach
 from .decoder import MoveDecoder, board_to_states
 from .gui_finetune import FineTuneDialog
 from .live import LivePipeline, _select_corners_interactive, load_model_checkpoint, open_camera, read_frame
+from .paths import (
+    assets_pieces_dir,
+    calibration_path as default_calibration_path,
+    find_checkpoint,
+    find_stockfish,
+    finetune_model_dir,
+    games_dir as default_games_dir,
+)
 
 WRONG_CLASSIFICATIONS = frozenset({"inaccuracy", "mistake", "blunder"})
 BOARD_SIZE = 480
@@ -201,16 +208,16 @@ class ChessVisionApp:
         root: tk.Tk,
         app_state: AppState,
         cap: Any | None = None,
-        calibration_path: str | Path = "calibration.json",
-        pieces_dir: str | Path = Path("assets/pieces"),
+        calibration_path: str | Path | None = None,
+        pieces_dir: str | Path | None = None,
         env: Mapping[str, str] | None = None,
         auto_poll: bool = True,
     ) -> None:
         self.root = root
         self.app_state = app_state
         self.cap = cap
-        self.calibration_path = Path(calibration_path)
-        self.pieces_dir = Path(pieces_dir)
+        self.calibration_path = Path(calibration_path) if calibration_path is not None else default_calibration_path()
+        self.pieces_dir = Path(pieces_dir) if pieces_dir is not None else assets_pieces_dir()
         self._env = env
 
         self.piece_images = load_piece_images(self.pieces_dir, size=BOARD_SIZE)
@@ -666,6 +673,7 @@ class ChessVisionApp:
             on_auto_calibrate=self.on_auto_calibrate,
             piece_images=self.piece_images,
             bgr_to_ppm=bgr_to_ppm_bytes,
+            out_checkpoint=finetune_model_dir() / "custom_board.pt",
         )
 
     def on_calibrate(self) -> None:
@@ -876,13 +884,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--checkpoint",
         type=Path,
         default=None,
-        help="Đường dẫn file model.pt (mặc định tự chọn custom_board -> finetune_member_a -> member_a)",
+        help="Đường dẫn file model.pt (mặc định tự chọn models/custom_board.pt -> models/model.pt -> runs/*)",
     )
     parser.add_argument("--camera", default="0", help="Chỉ số camera thật (0, 1, ...)")
-    parser.add_argument("--calibration", type=Path, default=Path("calibration.json"))
+    parser.add_argument("--calibration", type=Path, default=default_calibration_path())
     parser.add_argument("--stockfish", type=Path, default=None)
-    parser.add_argument("--games-dir", type=Path, default=Path("games"))
-    parser.add_argument("--pieces-dir", type=Path, default=Path("assets/pieces"), help="Thư mục chứa 12 ảnh PNG quân cờ")
+    parser.add_argument("--games-dir", type=Path, default=default_games_dir())
+    parser.add_argument("--pieces-dir", type=Path, default=assets_pieces_dir(), help="Thư mục chứa 12 ảnh PNG quân cờ")
     parser.add_argument("--fen", type=str, default=None, help="FEN thế cờ bắt đầu (mặc định thế xuất phát)")
     parser.add_argument("--margin-threshold", type=float, default=2.0, help="Ngưỡng biên độ log-prob cho MoveDecoder")
     return parser.parse_args(argv)
@@ -892,16 +900,10 @@ def resolve_default_checkpoint(explicit: Path | None) -> Path:
     """Tự động chọn checkpoint tốt nhất hiện có nếu người dùng mở thẳng ứng dụng."""
     if explicit is not None:
         return explicit
-    candidates = (
-        Path("runs/custom_board/model.pt"),
-        Path("runs/finetune_member_a/model.pt"),
-        Path("runs/member_a/model.pt"),
-        Path("runs/default/model.pt"),
-    )
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return Path("runs/member_a/model.pt")
+    found = find_checkpoint()
+    if found is not None:
+        return found
+    return finetune_model_dir() / "model.pt"
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -923,15 +925,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     pipeline.tracker.full_scan_on_activity = True
 
-    resolved_stockfish: Path | None = args.stockfish
-    if resolved_stockfish is None and not os.environ.get("STOCKFISH_PATH", "").strip():
-        found_sf = shutil.which("stockfish")
-        if found_sf:
-            resolved_stockfish = Path(found_sf)
+    resolved_stockfish: Path | None = args.stockfish if args.stockfish is not None else find_stockfish()
 
     app_env = dict(os.environ)
 
-    has_sf = resolved_stockfish is not None or bool(os.environ.get("STOCKFISH_PATH", "").strip())
+    has_sf = resolved_stockfish is not None
     sf_cfg = optimal_analysis_config()
     app_state = AppState(
         pipeline=pipeline,

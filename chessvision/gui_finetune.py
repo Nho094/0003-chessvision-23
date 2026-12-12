@@ -21,6 +21,7 @@ from torch.utils.data import DataLoader, TensorDataset
 from .board_view import render_board_image
 from .decoder import board_to_states
 from .model import SquareNet
+from .paths import finetune_model_dir
 from .squares import slice_squares_rgb
 from .train import _augment_batch
 
@@ -73,7 +74,7 @@ def board_states_from_fen(fen: str | None) -> np.ndarray:
 def finetune_from_captured_boards(
     base_model: SquareNet,
     samples: Sequence[tuple[np.ndarray, str]],
-    out_checkpoint: str | Path = Path("runs/custom_board/model.pt"),
+    out_checkpoint: str | Path | None = None,
     epochs: int = 10,
     lr: float = 3e-4,
     batch_size: int = 64,
@@ -200,7 +201,7 @@ def finetune_from_captured_boards(
         if progress_cb is not None:
             progress_cb(epoch, epochs, train_acc, val_acc)
 
-    out_path = Path(out_checkpoint)
+    out_path = Path(out_checkpoint) if out_checkpoint is not None else finetune_model_dir() / "custom_board.pt"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
@@ -242,7 +243,7 @@ class FineTuneDialog:
         on_auto_calibrate: Callable[[], bool],
         piece_images: dict[str, np.ndarray] | None = None,
         bgr_to_ppm: Callable[[np.ndarray], bytes] | None = None,
-        out_checkpoint: Path = Path("runs/custom_board/model.pt"),
+        out_checkpoint: Path | None = None,
     ) -> None:
         self.parent = parent
         self._get_warped_frame = get_warped_frame
@@ -251,7 +252,7 @@ class FineTuneDialog:
         self._on_auto_calibrate = on_auto_calibrate
         self._piece_images = piece_images
         self._bgr_to_ppm = bgr_to_ppm
-        self._out_checkpoint = out_checkpoint
+        self._out_checkpoint = out_checkpoint if out_checkpoint is not None else finetune_model_dir() / "custom_board.pt"
 
         self.board = chess.Board()
         self.empty_board_mode: bool = False
