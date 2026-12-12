@@ -553,3 +553,47 @@ def test_app_real_tk_instantiation_or_skip(tmp_path: Path) -> None:
     finally:
         gui.close()
         root.destroy()
+
+
+def test_moves_to_report_rows_preserves_stockfish_fields() -> None:
+    """moves_to_report_rows truyền đầy đủ best_move, score_before, score_after sang ChessCoach."""
+    moves = [
+        MoveRecord(
+            ply=1,
+            move_number=1,
+            turn="white",
+            uci="e2e4",
+            san="e4",
+            cp_loss=0,
+            classification="good",
+            best_move="e2e4",
+            score_before=20,
+            score_after=20,
+        ),
+        MoveRecord(
+            ply=2,
+            move_number=1,
+            turn="black",
+            uci="f7f6",
+            san="f6",
+            cp_loss=160,
+            classification="mistake",
+            best_move="e7e5",
+            score_before=-20,
+            score_after=-180,
+        ),
+    ]
+    rows = app_mod.moves_to_report_rows(moves)
+    assert rows[1]["best_move"] == "e7e5"
+    assert rows[1]["score_before"] == -20
+    assert rows[1]["score_after"] == -180
+
+    coach = app_mod.ChessCoach(rows)
+    ans = coach.ask("Nước 1 Đen nên đi gì tốt hơn?")
+    assert "e5" in ans
+    assert "160" in ans
+
+
+def test_parse_args_ollama_model() -> None:
+    args = app_mod.parse_args(["--checkpoint", "model.pt", "--ollama-model", "llama3.2:3b"])
+    assert args.ollama_model == "llama3.2:3b"

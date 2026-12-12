@@ -4,3 +4,5 @@ runs/
 previews/
 __pycache__/
 .agents/
+build/
+games/

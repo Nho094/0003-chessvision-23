@@ -251,6 +251,12 @@ class LivePipeline:
         self.tracker.reset()
         self.status = "no_change"
 
+    def set_model(self, model: SquareNet) -> None:
+        """Thay nóng mô hình SquareNet mới (ví dụ sau khi Fine-tune trên GUI)."""
+        self.model = model
+        self._classify_fn = make_square_classifier(model, device=self.device)
+        self.tracker.reset()
+
     def undo_move(self) -> chess.Move | None:
         """Hoàn tác nước đi gần nhất và đặt lại tracker."""
         if not self.board.move_stack:

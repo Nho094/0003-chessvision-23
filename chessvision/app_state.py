@@ -11,6 +11,7 @@ import threading
 from typing import Any, Callable, Literal
 
 import chess
+import chess.engine
 import chess.pgn
 import numpy as np
 
@@ -19,7 +20,9 @@ from .analysis import (
     EngineNotFoundError,
     analyze_game,
     analyze_position,
+    configure_engine_options,
     open_engine,
+    resolve_stockfish_path,
 )
 from .live import LivePipeline
 
@@ -39,6 +42,9 @@ class MoveRecord:
     san: str
     cp_loss: int | None = None
     classification: str | None = None
+    best_move: str | None = None
+    score_before: int | None = None
+    score_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,8 @@ class AppState:
         self.games_dir = Path(games_dir)
         self.stockfish_path = stockfish_path
         self.analysis_config = analysis_config or AnalysisConfig()
+        self._use_persistent_suggest_engine: bool = engine_factory is None
+        self._persistent_suggest_engine: chess.engine.SimpleEngine | None = None
         self._engine_factory: EngineFactory = engine_factory or (
             lambda: open_engine(self.stockfish_path, self.analysis_config.engine)
         )
@@ -158,8 +166,76 @@ class AppState:
             self._run_suggestion, seq, board_copy
         )
 
+    def _get_or_open_suggest_engine(self) -> chess.engine.SimpleEngine:
+        """Giữ sống 1 tiến trình Stockfish xuyên suốt ván cờ để tận dụng bảng nhớ Hash 2GB."""
+        if self._persistent_suggest_engine is not None:
+            return self._persistent_suggest_engine
+        resolved = resolve_stockfish_path(self.stockfish_path)
+        try:
+            eng = chess.engine.SimpleEngine.popen_uci(resolved)
+        except (OSError, chess.engine.EngineError) as exc:
+            raise RuntimeError(f"Không thể khởi chạy Stockfish tại '{resolved}': {exc}") from exc
+        configure_engine_options(eng, self.analysis_config.engine)
+        self._persistent_suggest_engine = eng
+        return eng
+
+    def _close_persistent_suggest_engine(self) -> None:
+        eng = self._persistent_suggest_engine
+        self._persistent_suggest_engine = None
+        if eng is not None:
+            try:
+                eng.quit()
+            except Exception:
+                pass
+
+    def _apply_suggestion_result(self, seq: int, result: dict[str, Any]) -> bool:
+        with self._lock:
+            if seq != self._suggestion_seq:
+                return False
+            self._eval_cp = int(result["cp"]) if result.get("cp") is not None else None
+            self._win_pct = float(result["win_pct"]) if result.get("win_pct") is not None else None
+            self._candidates = [dict(c) for c in result.get("candidates", [])]
+            return True
+
     def _run_suggestion(self, seq: int, board: chess.Board) -> None:
         try:
+            if self._use_persistent_suggest_engine:
+                engine = self._get_or_open_suggest_engine()
+                # Tầng 1: phản hồi nhanh Top-3 gợi ý trong ~0.5s để hiện mũi tên tức thì
+                fast_depth = min(15, self.suggestion_depth)
+                fast_res = analyze_position(
+                    engine,
+                    board,
+                    depth=fast_depth,
+                    multipv=self.suggestion_multipv,
+                    time_limit=0.5,
+                )
+                if not self._apply_suggestion_result(seq, fast_res):
+                    return
+                if self.suggestion_depth <= fast_depth:
+                    return
+
+                # Tầng 2: dồn 100% sức mạnh MultiPV=1 (27 luồng Xeon + 2GB Hash) tìm nước SỐ 1 mạnh nhất (~3640 Elo)
+                deep_res = analyze_position(
+                    engine,
+                    board,
+                    depth=max(28, self.suggestion_depth),
+                    multipv=1,
+                    time_limit=2.8,
+                )
+                deep_cands = [dict(c) for c in deep_res.get("candidates", [])]
+                if deep_cands:
+                    best_uci = deep_cands[0].get("move_uci")
+                    deep_cands[0]["depth"] = deep_res.get("depth", self.suggestion_depth)
+                    merged = list(deep_cands)
+                    for old_c in fast_res.get("candidates", []):
+                        if old_c.get("move_uci") != best_uci and len(merged) < self.suggestion_multipv:
+                            merged.append(dict(old_c))
+                    deep_res = dict(deep_res)
+                    deep_res["candidates"] = merged
+                self._apply_suggestion_result(seq, deep_res)
+                return
+
             with self._engine_factory() as engine:
                 result = analyze_position(
                     engine,
@@ -168,23 +244,19 @@ class AppState:
                     multipv=self.suggestion_multipv,
                 )
         except (EngineNotFoundError, FileNotFoundError) as exc:
+            self._close_persistent_suggest_engine()
             with self._lock:
                 self._suggestions_enabled = False
                 self._warning = f"Stockfish unavailable; live suggestions disabled ({exc})"
             return
         except Exception as exc:
+            self._close_persistent_suggest_engine()
             with self._lock:
                 if seq == self._suggestion_seq:
                     self._warning = f"Live suggestion failed: {exc}"
             return
 
-        with self._lock:
-            # Chỉ giữ kết quả của thế cờ mới nhất
-            if seq != self._suggestion_seq:
-                return
-            self._eval_cp = int(result["cp"]) if result.get("cp") is not None else None
-            self._win_pct = float(result["win_pct"]) if result.get("win_pct") is not None else None
-            self._candidates = [dict(c) for c in result.get("candidates", [])]
+        self._apply_suggestion_result(seq, result)
 
     def tick(self, frame: np.ndarray, timestamp: float | None = None) -> DisplayState:
         """Xử lý một khung hình BGR và trả về DisplayState mới nhất."""
@@ -270,6 +342,12 @@ class AppState:
             self._clear_eval_locked()
         return saved
 
+    def request_suggestion(self) -> Future[None] | None:
+        """Yêu cầu chạy gợi ý Stockfish ở nền cho thế cờ hiện tại."""
+        with self._lock:
+            self._schedule_suggestion_locked()
+            return self._last_suggestion_future
+
     def request_analysis(self) -> Future[None] | None:
         """Chạy phân tích Stockfish cho toàn ván ở nền và gắn cp_loss/classification vào moves."""
         if not self.pipeline.board.move_stack or self._closed:
@@ -306,14 +384,20 @@ class AppState:
                 if item is not None and item.move_uci == rec.uci:
                     rec.cp_loss = item.centipawn_loss
                     rec.classification = item.classification
+                    rec.best_move = item.best_move
+                    rec.score_before = item.score_before
+                    rec.score_after = item.score_after
 
     def close(self) -> Path | None:
         """Tự động lưu PGN nếu có nước đi và đóng các luồng nền."""
-        saved = self._auto_save_if_needed()
         with self._lock:
+            if self._closed:
+                return None
             self._closed = True
             self._suggestion_seq += 1
             self._game_gen += 1
+        saved = self._auto_save_if_needed()
         self._suggest_executor.shutdown(wait=True, cancel_futures=True)
+        self._close_persistent_suggest_engine()
         self._analysis_executor.shutdown(wait=True, cancel_futures=True)
         return saved

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ChessVision
+GenericName=Nhận diện & Phân tích Bàn cờ thật
+Comment=Theo dõi bàn cờ vua thật qua camera với OpenCV, SquareNet, Stockfish và Llama 3.2
+Path=/KINGSTON/Github/AI_Agent/projects/0003-chessvision
+Exec=/KINGSTON/Github/AI_Agent/projects/0003-chessvision/ChessVision
+Icon=/KINGSTON/Github/AI_Agent/projects/0003-chessvision/assets/pieces/wK.png
+Terminal=false
+Categories=Game;BoardGame;Science;
+StartupNotify=true

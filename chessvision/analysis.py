@@ -192,6 +192,43 @@ def resolve_stockfish_path(stockfish_path: str | Path | None = None) -> str:
     raise EngineNotFoundError(f"Không tìm thấy binary Stockfish: {raw}")
 
 
+def configure_engine_options(
+    engine: chess.engine.SimpleEngine,
+    engine_cfg: EngineConfig | None,
+) -> None:
+    """Áp dụng cấu hình Threads, Hash và mở khóa 100% sức mạnh tối đa (Skill Level 20)."""
+    if engine_cfg is None:
+        return
+    options: dict[str, Any] = {}
+    if engine_cfg.threads is not None and "Threads" in engine.options:
+        cpu_max = max(1, os.cpu_count() or 1)
+        options["Threads"] = max(1, min(int(engine_cfg.threads), cpu_max))
+    if engine_cfg.hash_mb is not None and "Hash" in engine.options:
+        options["Hash"] = max(16, int(engine_cfg.hash_mb))
+    if "UCI_LimitStrength" in engine.options:
+        options["UCI_LimitStrength"] = False
+    if "Skill Level" in engine.options:
+        options["Skill Level"] = 20
+    if options:
+        engine.configure(options)
+
+
+def optimal_analysis_config() -> AnalysisConfig:
+    """Tạo cấu hình Stockfish tối đa sức mạnh theo phần cứng thực tế cho ứng dụng Desktop."""
+    cfg = load_analysis_config()
+    cpu_total = max(1, os.cpu_count() or 4)
+    recommended_threads = max(1, min(28, max(2, (cpu_total * 3) // 4)))
+    recommended_hash = 2048 if cpu_total >= 16 else (1024 if cpu_total >= 8 else 512)
+    tuned_engine = EngineConfig(
+        depth=max(20, int(cfg.engine.depth or 20)),
+        time_limit=cfg.engine.time_limit,
+        threads=recommended_threads,
+        hash_mb=recommended_hash,
+        mate_score=cfg.engine.mate_score,
+    )
+    return AnalysisConfig(engine=tuned_engine, thresholds=cfg.thresholds)
+
+
 @contextmanager
 def open_engine(
     stockfish_path: str | Path | None = None,
@@ -205,14 +242,7 @@ def open_engine(
         raise RuntimeError(f"Không thể khởi chạy Stockfish tại '{resolved}': {exc}") from exc
 
     try:
-        if engine_cfg is not None:
-            options: dict[str, Any] = {}
-            if engine_cfg.threads is not None and "Threads" in engine.options:
-                options["Threads"] = int(engine_cfg.threads)
-            if engine_cfg.hash_mb is not None and "Hash" in engine.options:
-                options["Hash"] = int(engine_cfg.hash_mb)
-            if options:
-                engine.configure(options)
+        configure_engine_options(engine, engine_cfg)
         yield engine
     finally:
         try:
@@ -237,6 +267,7 @@ def analyze_position(
     board: chess.Board,
     depth: int = 14,
     multipv: int = 3,
+    time_limit: float | None = None,
 ) -> dict[str, Any]:
     """Phân tích thế cờ ở chế độ MultiPV, trả về điểm góc nhìn Trắng và danh sách nước ứng viên."""
     mate_score = 1000
@@ -264,7 +295,11 @@ def analyze_position(
         }
 
     effective_multipv = max(1, min(int(multipv), legal_count))
-    limit = chess.engine.Limit(depth=depth)
+    limit = (
+        chess.engine.Limit(depth=depth, time=time_limit)
+        if time_limit is not None
+        else chess.engine.Limit(depth=depth)
+    )
     try:
         raw_infos = engine.analyse(board, limit, multipv=effective_multipv)
     except chess.engine.EngineError as exc:
@@ -277,6 +312,7 @@ def analyze_position(
     top_score = infos[0]["score"]
     top_cp = score_to_cp(top_score, chess.WHITE, mate_score=mate_score)
     top_mate = top_score.white().mate()
+    reached_depth = infos[0].get("depth", depth)
 
     candidates: list[dict[str, Any]] = []
     for info in infos[:effective_multipv]:
@@ -299,6 +335,7 @@ def analyze_position(
     return {
         "cp": top_cp,
         "mate": top_mate,
+        "depth": reached_depth,
         "win_pct": win_percent(top_cp),
         "candidates": candidates,
     }

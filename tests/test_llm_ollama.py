@@ -173,3 +173,20 @@ def test_ollama_invalid_response_raises_ollama_error() -> None:
     ):
         with pytest.raises(OllamaError, match="missing 'response'"):
             llm_fn("hello")
+
+
+def test_detect_ollama_model_prefers_llama32() -> None:
+    from chessvision.llm_ollama import detect_ollama_model
+
+    tags_body = json.dumps(
+        {"models": [{"name": "qwen3.5:4b"}, {"name": "llama3.2:3b"}]}
+    ).encode("utf-8")
+    with patch("urllib.request.urlopen", return_value=_FakeResponse(tags_body)):
+        assert detect_ollama_model(host="127.0.0.1:11434") == "llama3.2:3b"
+
+    only_other = json.dumps({"models": [{"name": "qwen3.5:4b"}]}).encode("utf-8")
+    with patch("urllib.request.urlopen", return_value=_FakeResponse(only_other)):
+        assert detect_ollama_model(host="127.0.0.1:11434") == ""
+
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        assert detect_ollama_model(host="127.0.0.1:11434") == ""

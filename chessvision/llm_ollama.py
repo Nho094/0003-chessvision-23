@@ -13,6 +13,7 @@ import urllib.request
 DEFAULT_OLLAMA_HOST = "127.0.0.1:11434"
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_TIMEOUT = 30
+PREFERRED_OLLAMA_MODELS: tuple[str, ...] = ("llama3.2:3b",)
 _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 
@@ -127,3 +128,39 @@ def make_ollama_fn(
         return data["response"]
 
     return llm_fn
+
+
+def detect_ollama_model(
+    preferred: tuple[str, ...] = PREFERRED_OLLAMA_MODELS,
+    host: str | None = None,
+    timeout: float = 0.5,
+) -> str:
+    """Tự dò model Ollama cục bộ sẵn có (chỉ ưu tiên llama3.2:3b cho nhẹ); trả '' nếu offline."""
+    raw_host = host if host is not None else os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
+    try:
+        base_url = _normalize_local_base_url(raw_host)
+        req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return ""
+
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return ""
+
+    available: list[str] = []
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            name = item["name"].strip()
+            if name:
+                available.append(name)
+
+    if not available:
+        return ""
+
+    avail_set = set(available)
+    for cand in preferred:
+        if cand in avail_set:
+            return cand
+    return ""

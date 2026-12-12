@@ -257,6 +257,9 @@ class ChessCoach:
         except Exception:
             return template
 
+        if isinstance(llm_answer, str):
+            llm_answer = re.sub(r"<think>.*?</think>", "", llm_answer, flags=re.DOTALL).strip()
+
         if validate_llm_answer(llm_answer, allowed_moves, allowed_numbers):
             return llm_answer.strip()
         return template
@@ -271,7 +274,7 @@ class ChessCoach:
         if any(k in norm for k in ("tot hon", "nen di gi", "nen di", "nuoc tot", "thay the")):
             return self._answer_better_move(norm, move_num)
 
-        if any(k in norm for k in ("tai sao", "vi sao", "ly do")) and (
+        if any(k in norm for k in ("tai sao", "vi sao", "ly do", "phan tich", "giai thich")) and (
             move_num is not None or "nuoc" in norm
         ):
             return self._answer_why_wrong(norm, move_num)
@@ -285,7 +288,7 @@ class ChessCoach:
         if any(k in norm for k in ("nuoc yeu", "xem lai", "on lai", "can sua")):
             return self._answer_weak_moves()
 
-        if any(k in norm for k in ("tom tat", "tong quan", "nhan xet", "ket qua", "bao cao")):
+        if any(k in norm for k in ("tom tat", "tong quan", "nhan xet", "ket qua", "bao cao", "phan tich", "danh gia")):
             return self._answer_summary()
 
         return self._answer_fallback()
