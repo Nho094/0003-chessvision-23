@@ -5,3 +5,6 @@ __pycache__/
 .agents/
 build/
 games/
+!models/
+!assets/pieces/*.png
+
