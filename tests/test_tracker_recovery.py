@@ -154,3 +154,71 @@ def test_tracker_nonsense_image_recovers_as_lost_and_unsticks() -> None:
     r4 = tracker.update(nonsense, board=board, classify_fn=_synthetic_classifier, decoder=decoder)
     assert r4.status != "hand"
     assert r4.hand_detected is False
+
+
+def test_full_scan_on_activity_catches_low_contrast_black_move() -> None:
+    """Chế độ full_scan_on_activity bắt dính nước đi quân Đen trên ô tối (sq_diff < change_threshold)."""
+    board = chess.Board()
+    board.push_uci("e2e4")  # Tới lượt Đen đi
+    decoder = MoveDecoder(margin_threshold=1.0)
+    tracker = FrameTracker(
+        stable_frames=2,
+        change_threshold=12.0,
+        motion_threshold=4.0,
+        full_scan_on_activity=True,
+        activity_threshold=3.0,
+    )
+
+    def _low_light_dark_board(b: chess.Board) -> np.ndarray:
+        """Bàn cờ ánh sáng yếu: ô tối có mức xám 32, quân Đen có mức xám 14 -> lệch trung bình ô chỉ ~6 (< 12)."""
+        img = np.zeros((256, 256, 3), dtype=np.uint8)
+        cell = 32
+        for sq in chess.SQUARES:
+            f_idx = chess.square_file(sq)
+            r_idx = chess.square_rank(sq)
+            x0, y0 = f_idx * cell, (7 - r_idx) * cell
+            bg = 32 if (f_idx + r_idx) % 2 == 0 else 40
+            cv2.rectangle(img, (x0, y0), (x0 + cell - 1, y0 + cell - 1), (bg, bg, bg), thickness=-1)
+            piece = b.piece_at(sq)
+            if piece is not None:
+                c = 240 if piece.color == chess.WHITE else 14
+                cv2.circle(img, (x0 + 16, y0 + 16), 11, (c, c, c), thickness=-1)
+        return img
+
+    def _dark_aware_classifier(batch: torch.Tensor) -> np.ndarray:
+        arr = batch.detach().cpu().numpy()
+        h, w = arr.shape[2], arr.shape[3]
+        means = arr[:, :, h // 2 - 3 : h // 2 + 3, w // 2 - 3 : w // 2 + 3].mean(axis=(1, 2, 3))
+        out = np.full((len(means), 3), 0.02, dtype=np.float32)
+        for i, val in enumerate(means):
+            if val > 0.70:
+                out[i] = (0.02, 0.96, 0.02)
+            elif val < 0.08:
+                out[i] = (0.02, 0.02, 0.96)
+            else:
+                out[i] = (0.96, 0.02, 0.02)
+        return out
+
+    f0 = _low_light_dark_board(board)
+    tracker.update(f0, board=board, classify_fn=_dark_aware_classifier, decoder=decoder)
+    init = tracker.update(f0, board=board, classify_fn=_dark_aware_classifier, decoder=decoder)
+    assert init.status == "no_change"
+
+    # Tay đưa vào đi quân Đen g8f6 rồi rút ra ngay; trên ảnh tối độ lệch mức xám mỗi ô chỉ ~6 (< 12.0)
+    hand_frame = f0.copy()
+    cv2.rectangle(hand_frame, (40, 40), (200, 200), (140, 140, 140), thickness=-1)
+    assert tracker.update(hand_frame, board=board, classify_fn=_dark_aware_classifier, decoder=decoder).status == "hand"
+
+    after_black = board.copy()
+    after_black.push_uci("g8f6")
+    f1 = _low_light_dark_board(after_black)
+
+    # Khung chuyển động khi tay vừa rút khỏi bàn -> khung ổn định thứ 1 -> khung ổn định thứ 2 chốt nước ngay!
+    r_leave = tracker.update(f1, board=board, classify_fn=_dark_aware_classifier, decoder=decoder)
+    assert r_leave.status in ("unstable", "hand")
+    r_settle1 = tracker.update(f1, board=board, classify_fn=_dark_aware_classifier, decoder=decoder)
+    assert r_settle1.status == "unstable"
+    res = tracker.update(f1, board=board, classify_fn=_dark_aware_classifier, decoder=decoder)
+    assert res.status == "ok"
+    assert res.decode is not None
+    assert res.decode.move == chess.Move.from_uci("g8f6")

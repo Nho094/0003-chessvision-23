@@ -258,6 +258,47 @@ class AppState:
 
         self._apply_suggestion_result(seq, result)
 
+    def _sync_moves_with_pipeline_locked(self) -> None:
+        """Đồng bộ lại danh sách MoveRecord khi lịch sử nước phong cấp được tự động đính chính."""
+        start_fen = getattr(self.pipeline, "start_fen", chess.STARTING_FEN)
+        replay = chess.Board(start_fen)
+        old_by_ply = {m.ply: m for m in self._moves}
+        rebuilt: list[MoveRecord] = []
+        prefix_same = True
+        for idx, mv in enumerate(self.pipeline.board.move_stack, start=1):
+            rec = MoveRecord(
+                ply=idx,
+                move_number=replay.fullmove_number,
+                turn="white" if replay.turn == chess.WHITE else "black",
+                uci=mv.uci(),
+                san=replay.san(mv),
+            )
+            old = old_by_ply.get(idx)
+            if prefix_same and old is not None and old.uci == rec.uci:
+                rec.cp_loss = old.cp_loss
+                rec.classification = old.classification
+                rec.best_move = old.best_move
+                rec.score_before = old.score_before
+                rec.score_after = old.score_after
+            else:
+                prefix_same = False
+            rebuilt.append(rec)
+            replay.push(mv)
+        self._moves = rebuilt
+
+    def override_promotion(self, piece_type: int) -> bool:
+        """Đổi quân phong cấp gần nhất theo lựa chọn chuột (Q/N/R/B) và cập nhật gợi ý Stockfish."""
+        ok = self.pipeline.override_last_promotion(piece_type)
+        if not ok:
+            return False
+        with self._lock:
+            self._sync_moves_with_pipeline_locked()
+            self._status = "stable"
+            self._warning = None
+            self._clear_eval_locked()
+            self._schedule_suggestion_locked()
+        return True
+
     def tick(self, frame: np.ndarray, timestamp: float | None = None) -> DisplayState:
         """Xử lý một khung hình BGR và trả về DisplayState mới nhất."""
         board_before = self.pipeline.board.copy()
@@ -277,11 +318,22 @@ class AppState:
                 else ((result.move,) if result.move is not None else ())
             )
             if moves_to_record:
-                replay = board_before.copy()
-                for mv in moves_to_record:
-                    record = self._record_move_san(replay, mv)
-                    self._moves.append(record)
-                    replay.push(mv)
+                stack_ucis = [m.uci() for m in self.pipeline.board.move_stack]
+                prev_ucis = [m.uci for m in self._moves]
+                n_new = len(moves_to_record)
+                if (
+                    len(stack_ucis) == len(prev_ucis) + n_new
+                    and stack_ucis[:-n_new] != prev_ucis
+                ):
+                    # Lịch sử trước đó vừa được tự động lật lại quân phong cấp (vd: =Q -> =N)
+                    self._sync_moves_with_pipeline_locked()
+                    self._warning = None
+                else:
+                    replay = board_before.copy()
+                    for mv in moves_to_record:
+                        record = self._record_move_san(replay, mv)
+                        self._moves.append(record)
+                        replay.push(mv)
                 self._clear_eval_locked()
                 self._schedule_suggestion_locked()
             return self._snapshot_locked()

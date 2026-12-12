@@ -245,6 +245,7 @@ class ChessVisionApp:
         self._finetune_dialog: FineTuneDialog | None = None
         self._last_move_entries: list[tuple[str, bool]] | None = None
         self._last_sugg_content: str | None = None
+        self._promo_bar_visible: bool = False
 
         self.show_suggestions_var = tk.BooleanVar(master=self.root, value=True)
         self.status_var = tk.StringVar(master=self.root, value="Trạng thái: sẵn sàng")
@@ -310,8 +311,26 @@ class ChessVisionApp:
             btn.grid(row=offset // 4, column=offset % 4, padx=2, pady=2, sticky="ew")
             self.extra_buttons[label] = btn
 
-        status_bar = ttk.Label(right, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w", padding=4)
-        status_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        # Thanh chọn nhanh 4 quân phong cấp (tự động hiện khi có nước phong cấp, ẩn khi bình thường)
+        self.promo_frame = ttk.LabelFrame(right, text="Đổi quân phong cấp (1-click)")
+        promo_options = (
+            ("♛ Hậu", chess.QUEEN),
+            ("♞ Mã", chess.KNIGHT),
+            ("♜ Xe", chess.ROOK),
+            ("♝ Tượng", chess.BISHOP),
+        )
+        self.promo_buttons: dict[int, ttk.Button] = {}
+        for col_idx, (p_label, p_type) in enumerate(promo_options):
+            p_btn = ttk.Button(
+                self.promo_frame,
+                text=p_label,
+                command=lambda pt=p_type: self.on_select_promotion(pt),
+            )
+            p_btn.grid(row=0, column=col_idx, padx=3, pady=3, sticky="ew")
+            self.promo_buttons[p_type] = p_btn
+
+        self._status_bar = ttk.Label(right, textvariable=self.status_var, relief=tk.SUNKEN, anchor="w", padding=4)
+        self._status_bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
 
         # Danh sách nước đi (có thanh cuộn + lăn chuột Linux, nước sai tô đỏ, bấm vào xem lại thế cờ)
         moves_frame = ttk.LabelFrame(right, text="Danh sách nước đi")
@@ -539,6 +558,18 @@ class ChessVisionApp:
             self._last_sugg_content = sugg_content
             self._set_text_widget(self.suggestions_text, sugg_content)
 
+        # Tự động hiện/ẩn thanh 4 nút chọn quân phong cấp khi vừa có nước phong cấp hoặc còn nhánh giả thuyết
+        has_recent_promo = any(len(m.uci) == 5 for m in state.moves[-2:]) or bool(
+            getattr(self.app_state.pipeline, "_alt_boards", None)
+        )
+        if has_recent_promo and not self._promo_bar_visible:
+            self._promo_bar_visible = True
+            self.promo_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6), before=self._status_bar)
+        elif not has_recent_promo and self._promo_bar_visible:
+            self._promo_bar_visible = False
+            if hasattr(self.promo_frame, "pack_forget"):
+                self.promo_frame.pack_forget()
+
         # Cập nhật thanh trạng thái
         status_parts = [f"Trạng thái: {state.status}"]
         if state.last_move:
@@ -552,6 +583,21 @@ class ChessVisionApp:
         self.status_var.set(" | ".join(status_parts))
 
     # --- Các callback nút bấm và sự kiện UI ---
+
+    def on_select_promotion(self, piece_type: int) -> None:
+        """Đổi quân phong cấp gần nhất bằng 1 cú click chuột (Hậu / Mã / Xe / Tượng)."""
+        names = {
+            chess.QUEEN: "Hậu (Q)",
+            chess.KNIGHT: "Mã (N)",
+            chess.ROOK: "Xe (R)",
+            chess.BISHOP: "Tượng (B)",
+        }
+        if self.app_state.override_promotion(piece_type):
+            snap = self.app_state.snapshot()
+            self.refresh_display(snap)
+            self.status_var.set(f"Đã chốt quân phong cấp thành {names.get(piece_type, '')}!")
+        else:
+            self.status_var.set("Không thể đổi quân phong cấp ở thế cờ hiện tại.")
 
     def on_select_move(self, _event: Any = None) -> None:
         """Hiển thị thế cờ tại nước đi được người dùng bấm chọn."""
@@ -887,6 +933,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         device=infer_device,
         start_fen=args.fen,
     )
+    pipeline.tracker.full_scan_on_activity = True
 
     resolved_stockfish: Path | None = args.stockfish
     if resolved_stockfish is None and not os.environ.get("STOCKFISH_PATH", "").strip():

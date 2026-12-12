@@ -32,6 +32,8 @@ _FLIP_SIDE: dict[str, str] = {
     "left": "right",
     "right": "left",
 }
+_PROMO_ALTERNATIVES: tuple[int, ...] = (chess.KNIGHT, chess.ROOK, chess.BISHOP)
+_MAX_HYPOTHESIS_BOARDS = 16
 
 
 class CameraError(RuntimeError):
@@ -244,6 +246,7 @@ class LivePipeline:
         self.status: str = "no_calibration" if calibration is None else "no_change"
         self.fps: float = 0.0
         self._last_ts: float | None = None
+        self._alt_boards: list[chess.Board] = []
 
     def set_calibration(self, calibration: BoardCalibration) -> None:
         """Cập nhật hiệu chuẩn 4 góc và đặt lại bộ đệm tracker."""
@@ -262,6 +265,13 @@ class LivePipeline:
         if not self.board.move_stack:
             return None
         popped = self.board.pop()
+        kept_alts: list[chess.Board] = []
+        for alt in self._alt_boards:
+            if len(alt.move_stack) > len(self.board.move_stack):
+                alt.pop()
+                if list(alt.move_stack) != list(self.board.move_stack):
+                    kept_alts.append(alt)
+        self._alt_boards = kept_alts
         self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
         self.tracker.reset()
         self.status = "no_change"
@@ -273,10 +283,44 @@ class LivePipeline:
         if move not in self.board.legal_moves:
             raise ValueError(f"Illegal move for current position: {uci!r}")
         self.board.push(move)
+        self._alt_boards.clear()
         self.last_move = move
         self.tracker.reset()
         self.status = "ok"
         return move
+
+    def override_last_promotion(self, piece_type: int) -> bool:
+        """Đổi quân phong cấp của nước phong cấp gần nhất sang piece_type (Q/N/R/B)."""
+        if piece_type not in (chess.QUEEN, chess.KNIGHT, chess.ROOK, chess.BISHOP):
+            raise ValueError(f"Unsupported promotion piece type: {piece_type}")
+        stack = list(self.board.move_stack)
+        promo_idx = -1
+        for idx in range(len(stack) - 1, -1, -1):
+            if stack[idx].promotion is not None:
+                promo_idx = idx
+                break
+        if promo_idx < 0:
+            return False
+
+        rebuilt = chess.Board(self.start_fen)
+        for idx, mv in enumerate(stack):
+            if idx == promo_idx:
+                mv = chess.Move(mv.from_square, mv.to_square, promotion=piece_type)
+            if mv not in rebuilt.legal_moves:
+                return False
+            rebuilt.push(mv)
+
+        self.board = rebuilt
+        self.last_move = rebuilt.move_stack[-1] if rebuilt.move_stack else None
+        self._alt_boards = [
+            alt
+            for alt in self._alt_boards
+            if len(alt.move_stack) == len(rebuilt.move_stack)
+            and alt.move_stack[promo_idx].promotion == piece_type
+            and list(alt.move_stack) != list(rebuilt.move_stack)
+        ]
+        self.status = "ok"
+        return True
 
     def flip_board(self) -> None:
         """Lật hướng bàn cờ 180 độ và đặt lại tracker."""
@@ -293,6 +337,7 @@ class LivePipeline:
     def reset_game(self) -> None:
         """Bắt đầu ván mới từ thế cờ xuất phát (hoặc start_fen nếu được cấu hình)."""
         self.board.set_fen(self.start_fen)
+        self._alt_boards.clear()
         self.last_move = None
         self.tracker.reset()
         self.status = "no_calibration" if self.calibration is None else "no_change"
@@ -326,6 +371,42 @@ class LivePipeline:
         self._last_ts = now
         return self.fps
 
+    def _expand_promotion_Step(self, boards: list[chess.Board], mv: chess.Move) -> list[chess.Board]:
+        """Đẩy 1 nước đi vào danh sách nhánh; nếu là phong cấp thì sinh cả 4 nhánh Q/N/R/B."""
+        expanded: list[chess.Board] = []
+        pieces = (
+            (mv.promotion, *(p for p in _PROMO_ALTERNATIVES if p != mv.promotion))
+            if mv.promotion is not None
+            else (None,)
+        )
+        for b in boards:
+            for pt in pieces:
+                cand_mv = (
+                    chess.Move(mv.from_square, mv.to_square, promotion=pt)
+                    if pt is not None
+                    else mv
+                )
+                if cand_mv in b.legal_moves:
+                    nb = b.copy()
+                    nb.push(cand_mv)
+                    expanded.append(nb)
+                    if len(expanded) >= _MAX_HYPOTHESIS_BOARDS:
+                        return expanded
+        return expanded
+
+    def _decode_on_board(
+        self,
+        cand_board: chess.Board,
+        probs: np.ndarray,
+        allow_two_plies: bool,
+    ) -> Any:
+        res = self.decoder.decode(cand_board, probs)
+        if res.status == "uncertain" and allow_two_plies:
+            seq_res = self.decoder.decode_sequence(cand_board, probs, max_plies=2)
+            if seq_res.status == "ok":
+                return seq_res
+        return res
+
     def process_frame(
         self,
         frame_bgr: np.ndarray,
@@ -355,10 +436,115 @@ class LivePipeline:
                 if track.decode.moves
                 else ((track.decode.move,) if track.decode.move is not None else ())
             )
+            probs = track.probs if track.probs is not None else self.tracker.last_probs
+
+            # Cập nhật các nhánh giả thuyết phụ cũ trước khi đẩy nước mới của nhánh chính
+            surviving_alts: list[chess.Board] = []
+            if self._alt_boards and probs is not None:
+                for alt_b in self._alt_boards:
+                    alt_dec = self._decode_on_board(alt_b, probs, allow_two_plies=len(seq) > 1)
+                    if alt_dec.status == "ok" and alt_dec.score >= track.decode.score - 0.5:
+                        alt_seq = (
+                            alt_dec.moves
+                            if alt_dec.moves
+                            else ((alt_dec.move,) if alt_dec.move is not None else ())
+                        )
+                        cur_list = [alt_b]
+                        for amv in alt_seq:
+                            cur_list = self._expand_promotion_Step(cur_list, amv)
+                        surviving_alts.extend(cur_list)
+
+            # Đẩy nước mới trên nhánh chính (tự tách thành 4 nhánh Q/N/R/B nếu có phong cấp)
+            primary_branches = [self.board]
             for mv in seq:
-                self.board.push(mv)
-                self.last_move = mv
+                primary_branches = self._expand_promotion_Step(primary_branches, mv)
+
+            self.board = primary_branches[0]
+            self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+            seen_stacks = {tuple(self.board.move_stack)}
+            new_alts: list[chess.Board] = []
+            for cand_b in (*primary_branches[1:], *surviving_alts):
+                key = tuple(cand_b.move_stack)
+                if key not in seen_stacks and len(new_alts) < _MAX_HYPOTHESIS_BOARDS:
+                    seen_stacks.add(key)
+                    new_alts.append(cand_b)
+            self._alt_boards = new_alts
             applied_moves = tuple(seq)
+
+        elif (
+            self._alt_boards
+            and track.stable
+            and not track.hand_detected
+            and (
+                track.status in ("uncertain", "lost")
+                or (track.status == "no_change" and bool(track.changed_squares))
+            )
+        ):
+            # Nhánh mặc định (=Q) bị bí hoặc tưởng nhầm no_change (vd: quân phong đi chữ L, =Q bị Pat, =Q chiếu Vua khác thực tế)
+            probs = track.probs if track.probs is not None else self.tracker.last_probs
+            if probs is None or probs.shape != (64, 3):
+                probs = self.classify_all_squares(warped_bgr)
+
+            log_p = self.decoder._prepare_log_probs(probs)
+            from .decoder import board_to_states as _b2s
+
+            primary_stay_score = float(log_p[np.arange(64), _b2s(self.board)].sum())
+
+            scored_alts: list[tuple[float, chess.Board, tuple[chess.Move, ...], Any]] = []
+            for alt_b in self._alt_boards:
+                alt_dec = self._decode_on_board(
+                    alt_b,
+                    probs,
+                    allow_two_plies=(track.status == "lost" or self.tracker.full_scan_on_activity),
+                )
+                if alt_dec.status == "ok" and float(alt_dec.score) >= primary_stay_score + self.decoder.margin_threshold:
+                    alt_seq = (
+                        alt_dec.moves
+                        if alt_dec.moves
+                        else ((alt_dec.move,) if alt_dec.move is not None else ())
+                    )
+                    if alt_seq:
+                        scored_alts.append((float(alt_dec.score), alt_b, tuple(alt_seq), alt_dec))
+
+            if scored_alts:
+                scored_alts.sort(key=lambda item: item[0], reverse=True)
+                best_sc, _, best_seq, best_dec = scored_alts[0]
+                promoted_branches: list[chess.Board] = []
+                for sc, alt_b, alt_seq, _ in scored_alts:
+                    if sc >= best_sc - 0.5:
+                        cur_list = [alt_b]
+                        for amv in alt_seq:
+                            cur_list = self._expand_promotion_Step(cur_list, amv)
+                        promoted_branches.extend(cur_list)
+
+                if promoted_branches:
+                    self.board = promoted_branches[0]
+                    self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+                    seen_stacks = {tuple(self.board.move_stack)}
+                    self._alt_boards = []
+                    for cand_b in promoted_branches[1:]:
+                        key = tuple(cand_b.move_stack)
+                        if key not in seen_stacks and len(self._alt_boards) < _MAX_HYPOTHESIS_BOARDS:
+                            seen_stacks.add(key)
+                            self._alt_boards.append(cand_b)
+
+                    # Đồng bộ lại trạng thái ổn định cho tracker để không kẹt ở uncertain/lost
+                    self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    self.tracker._last_probs = probs.copy()
+                    self.tracker._settle_count = 0
+                    self.tracker._pending_activity = False
+
+                    applied_moves = best_seq
+                    track = TrackResult(
+                        status="ok",
+                        stable=True,
+                        hand_detected=False,
+                        changed_squares=track.changed_squares,
+                        probs=probs.copy(),
+                        decode=best_dec,
+                        frame_diff=track.frame_diff,
+                    )
+
         applied_move = applied_moves[-1] if applied_moves else None
 
         self.status = track.status

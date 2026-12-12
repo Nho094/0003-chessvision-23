@@ -121,6 +121,8 @@ class FrameTracker:
         extra_top: float = 0.0,
         tile_size: int = 64,
         settle_frames: int = 30,
+        full_scan_on_activity: bool = False,
+        activity_threshold: float = 3.5,
     ) -> None:
         if stable_frames < 1:
             raise ValueError(f"stable_frames must be >= 1, got {stable_frames}")
@@ -144,12 +146,15 @@ class FrameTracker:
         self.extra_top = float(extra_top)
         self.tile_size = int(tile_size)
         self.settle_frames = int(settle_frames)
+        self.full_scan_on_activity = bool(full_scan_on_activity)
+        self.activity_threshold = float(activity_threshold)
 
         self._prev_gray: np.ndarray | None = None
         self._last_stable_gray: np.ndarray | None = None
         self._last_probs: np.ndarray | None = None
         self._stable_count: int = 0
         self._settle_count: int = 0
+        self._pending_activity: bool = False
 
     def reset(self) -> None:
         """Xóa trạng thái khung trước và xác suất đệm (dùng khi ván mới/lật bàn/hoàn tác)."""
@@ -158,6 +163,7 @@ class FrameTracker:
         self._last_probs = None
         self._stable_count = 0
         self._settle_count = 0
+        self._pending_activity = False
 
     @property
     def last_probs(self) -> np.ndarray | None:
@@ -240,6 +246,7 @@ class FrameTracker:
             if frame_diff > self.motion_threshold:
                 self._stable_count = 0
                 self._settle_count = 0
+                self._pending_activity = True
                 return self._unstable_or_hand(gray, frame_diff)
             self._stable_count += 1
 
@@ -252,6 +259,7 @@ class FrameTracker:
             probs = self._classify_changed(frame, changed, classify_fn) if classify_fn is not None else None
             self._last_stable_gray, self._last_probs = gray, probs
             self._settle_count = 0
+            self._pending_activity = False
             return TrackResult("no_change", True, False, changed, self.last_probs, None, frame_diff)
 
         sq_diffs = square_diffs(gray, self._last_stable_gray)
@@ -259,10 +267,64 @@ class FrameTracker:
 
         # Tay đứng yên che bàn cờ: giữ nguyên khung ổn định, nhưng phục hồi nếu kẹt đủ settle_frames
         if self._is_hand_occluded(sq_diffs):
+            self._pending_activity = True
             self._settle_count += 1
             if self._settle_count >= self.settle_frames:
+                if self.full_scan_on_activity and classify_fn is not None and decoder is not None and board is not None:
+                    # Nếu vẫn là tay đang che thật (không khớp thế cờ hợp lệ nào), giữ trạng thái hand chờ rút tay
+                    probe_probs = self._classify_changed(frame, tuple(range(64)), classify_fn)
+                    probe_dec = decoder.decode_sequence(board, probe_probs, max_plies=2)
+                    if probe_dec.status == "uncertain":
+                        self._settle_count = self.settle_frames - 5
+                        return TrackResult("hand", True, True, changed, self.last_probs, None, frame_diff)
                 return self._recover_settled(frame, gray, frame_diff, board, classify_fn, decoder)
             return TrackResult("hand", True, True, changed, self.last_probs, None, frame_diff)
+
+        if self.full_scan_on_activity:
+            has_subtle_change = bool(len(sq_diffs) > 0 and float(sq_diffs.max()) >= self.activity_threshold)
+            if not changed and not self._pending_activity and not has_subtle_change:
+                self._last_stable_gray = gray
+                self._settle_count = 0
+                return TrackResult("no_change", True, False, (), self.last_probs, None, frame_diff)
+
+            # Quét trọn bộ 64 ô trên GPU để bắt chính xác cả quân Đen đi vào ô tối dưới ánh sáng yếu
+            all_squares = tuple(range(64))
+            probs = self._classify_changed(frame, all_squares, classify_fn) if classify_fn is not None else self.last_probs
+            if decoder is None or board is None or probs is None:
+                self._last_stable_gray, self._last_probs = gray, probs
+                self._settle_count = 0
+                self._pending_activity = False
+                return TrackResult("ok", True, False, all_squares, self.last_probs, None, frame_diff)
+
+            decode_res = decoder.decode(board, probs)
+            if decode_res.status == "uncertain":
+                # Kiểm tra ngay chuỗi 0..2 nước (xử lý cả trường hợp vừa rút tay chưa đi hoặc vừa đi nhanh 2 nước)
+                seq_res = decoder.decode_sequence(board, probs, max_plies=2)
+                if seq_res.status in ("ok", "no_change"):
+                    self._last_stable_gray, self._last_probs = gray, probs
+                    self._settle_count = 0
+                    self._pending_activity = False
+                    return TrackResult(
+                        seq_res.status,
+                        True,
+                        False,
+                        all_squares,
+                        probs.copy(),
+                        seq_res,
+                        frame_diff,
+                    )
+                self._settle_count += 1
+                if self._settle_count >= self.settle_frames:
+                    self._last_stable_gray, self._last_probs = gray, probs
+                    self._settle_count = 0
+                    self._pending_activity = False
+                    return TrackResult("lost", True, False, all_squares, probs.copy(), seq_res, frame_diff)
+                return TrackResult("uncertain", True, False, all_squares, probs.copy(), decode_res, frame_diff)
+
+            self._last_stable_gray, self._last_probs = gray, probs
+            self._settle_count = 0
+            self._pending_activity = False
+            return TrackResult(decode_res.status, True, False, all_squares, probs.copy(), decode_res, frame_diff)
 
         # Không có ô nào đổi đáng kể: dùng lại xác suất cũ, bỏ qua suy luận
         if not changed:
