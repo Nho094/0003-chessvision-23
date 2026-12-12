@@ -5,7 +5,7 @@
 2. **Phân loại 64 ô bằng CNN (`SquareNet`)** thành 3 lớp: `Trống (0)`, `Quân Trắng (1)`, `Quân Đen (2)`.
 3. **Học bộ cờ mới ngay trên Giao diện (`Học bộ cờ`)**: thao tác 100% bằng chuột để tinh chỉnh (fine-tune) cho bất kỳ bộ quân cờ mới hay màu bàn lạ nào chỉ trong ~30 giây và tự động nạp nóng vào ứng dụng.
 4. **Giải mã nước đi hợp lệ (`MoveDecoder` + `BoardTracker`)**: lọc khung bị tay che (`hand`), chờ bàn cờ ổn định (`settle_frames`), thử mọi nước hợp lệ theo luật cờ vua (`python-chess`).
-5. **Phân tích bằng Stockfish & Chatbot Llama (`llama3.2:3b`)**: tự động kết nối Stockfish (thanh Eval, Top 3 gợi ý + mũi tên trên bàn cờ, tô đỏ nước sai) và gọi `llama3.2:3b` cục bộ qua Ollama để nhận xét/trả lời câu hỏi tiếng Việt (có chốt chống bịa số liệu).
+5. **Phân tích bằng Stockfish & Chatbot**: tự động kết nối Stockfish (thanh Eval, Top 3 gợi ý + mũi tên trên bàn cờ, tô đỏ nước sai) và cung cấp Chatbot nhận xét/trả lời câu hỏi tiếng Việt dựa trên số liệu Stockfish (có chốt chống bịa số liệu).
 6. **File chạy Linux Native (`./ChessVision`)**: biên dịch bằng **Meson + GCC**, bấm đúp chuột hoặc mở từ menu ứng dụng trên Linux (Gentoo / Arch / Ubuntu / Hyprland...) là chạy ngay.
 
 ---
@@ -42,7 +42,6 @@
 │   ├── analysis.py         # Tích hợp Stockfish (eval, MultiPV, phân tích PGN)
 │   ├── move_facts.py       # Trích xuất sự kiện chiến thuật từ kết quả Stockfish
 │   ├── chatbot.py          # Chatbot trả lời dựa trên dữ liệu Stockfish (chống bịa)
-│   ├── llm_ollama.py       # Kết nối Ollama cục bộ (chỉ dùng llama3.2:3b nhẹ VRAM)
 │   ├── board_view.py       # Vẽ bàn cờ Tkinter với bộ quân Merida
 │   ├── app_state.py        # Quản lý trạng thái ứng dụng & luồng nền Stockfish
 │   └── app.py              # Điểm vào giao diện Desktop Tkinter
@@ -72,10 +71,6 @@
   - Gentoo: `sudo emerge games-chess/stockfish`
   - Arch: `sudo pacman -S stockfish`
   - Ubuntu/Debian: `sudo apt install stockfish`
-- **Ollama + `llama3.2:3b`** *(tùy chọn, dùng cho Chatbot phân tích sau ván)*:
-  ```bash
-  ollama pull llama3.2:3b
-  ```
 - **Meson + Ninja + GCC** *(để biên dịch file chạy native Linux `./ChessVision`; trên Gentoo đã có sẵn)*.
 
 ### Bước 1: Tạo `.venv` và cài thư viện Python
@@ -107,7 +102,7 @@ Lệnh trên dùng **Meson + Ninja + GCC** tạo ra:
 
 Khi khởi chạy, ứng dụng **tự động**:
 - Chọn checkpoint tốt nhất hiện có (`runs/custom_board/model.pt` → `runs/finetune_member_a/model.pt` → `runs/member_a/model.pt`).
-- Tự động kết nối `/usr/bin/stockfish` và `llama3.2:3b` trên Ollama.
+- Tự động kết nối `/usr/bin/stockfish`.
 - Tự động dùng OpenCV nhận diện 4 góc bàn cờ ngay khi thấy bàn cờ trước camera.
 
 ---
@@ -128,10 +123,10 @@ Khi bạn mượn hoặc mua một **bộ cờ mới có màu sắc, chất li�
    - Lặp lại khoảng **10–20 thế cờ khác nhau**.
 4. Bấm **`Bắt đầu Học bộ cờ (Fine-tune)`**: thanh tiến trình chạy ngay trên cửa sổ (~10–30 giây trên GPU), tự lưu vào `runs/custom_board/model.pt` và **tự động nạp ngay vào ứng dụng** để chơi luôn!
 
-### Phân tích ván đấu với Stockfish & Chatbot `llama3.2:3b`
+### Phân tích ván đấu với Stockfish & Chatbot
 - **Trong khi chơi**: Thanh Eval Bar bên trái và khung **Gợi ý (Suggestions)** tự động cập nhật Top 3 nước đi tốt nhất + vẽ mũi tên gợi ý trên bàn cờ sau mỗi nước đi.
 - **Sau khi chơi xong (hoặc giữa ván)**:
-  - Bấm **`Tổng kết ván`** (kể cả chưa bấm `Phân tích` trước): ứng dụng tự chạy Stockfish chấm điểm từng nước ở luồng nền, **tô đỏ các nước sai** (`inaccuracy` / `mistake` / `blunder`), rồi gọi **`llama3.2:3b`** viết bản nhận xét tổng kết bằng tiếng Việt (camera vẫn chạy mượt không bị đơ).
+  - Bấm **`Tổng kết ván`** (kể cả chưa bấm `Phân tích` trước): ứng dụng tự chạy Stockfish chấm điểm từng nước ở luồng nền, **tô đỏ các nước sai** (`inaccuracy` / `mistake` / `blunder`), rồi tạo bản nhận xét tổng kết bằng tiếng Việt dựa trên số liệu Stockfish (camera vẫn chạy mượt không bị đơ).
   - Gõ câu hỏi vào ô **Chatbot phân tích**:
     - *"Phân tích ván cờ"*
     - *"Nước tệ nhất là nước nào?"*
