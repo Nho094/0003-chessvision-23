@@ -7,14 +7,15 @@ from pathlib import Path
 import chess
 import cv2
 import numpy as np
+import pytest
 import torch
 
+import chessvision.live as live_mod
 from chessvision.app_state import AppState
 from chessvision.board_warp import BoardCalibration
 from chessvision.decoder import MoveDecoder
 from chessvision.live import LivePipeline
 from chessvision.model import build_model
-from chessvision.resync import ResyncResult
 from chessvision.tracker import FrameTracker
 
 _BXH6_START_FEN = "r1bq1rk1/pp2ppp1/2np3n/8/4P3/2N1BN2/PPPQ1PPP/R3KB1R w KQ - 0 1"
@@ -82,17 +83,19 @@ def _make_state(tmp_path: Path, start_fen: str) -> AppState:
 
 
 def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(tmp_path: Path) -> None:
-    """Máy nhận nhầm Bg5 thay vì Bxh6; khi ảnh cv2 ổn định sau Bxh6 gxh6 Qxh6 thì tự lùi và đồng bộ."""
+    """Máy nhận nhầm Re8 thay vì gxh6 trong chuỗi Bxh6 gxh6 Qxh6 -> tự lùi và đồng bộ đúng."""
     state = _make_state(tmp_path, _BXH6_START_FEN)
     try:
         base = chess.Board(_BXH6_START_FEN)
         state.tick(_render_board_bgr(base))
 
-        # Máy chốt nhầm Bg5 thay vì Bxh6
+        # Máy nhận đúng Bxh6 nhưng chốt nhầm Re8 thay vì gxh6
         wrong = base.copy()
-        wrong.push_san("Bg5")
+        wrong.push_san("Bxh6")
         state.tick(_render_board_bgr(wrong))
-        assert [m.san for m in state.snapshot().moves] == ["Bg5"]
+        wrong.push_san("Re8")
+        state.tick(_render_board_bgr(wrong))
+        assert [m.san for m in state.snapshot().moves] == ["Bxh6", "Re8"]
 
         # Trên bàn cờ thật thực tế là chuỗi ăn quân liên tiếp Bxh6 gxh6 Qxh6
         real = base.copy()
@@ -100,7 +103,7 @@ def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(tmp_path: Path) -> None:
             real.push_san(san)
 
         frame_real = _render_board_bgr(real)
-        for _ in range(3):
+        for _ in range(4):
             state.tick(frame_real)
 
         snap = state.snapshot()
@@ -123,7 +126,7 @@ def test_bxh6_gxh6_qxh6_missed_captures_auto_resync(tmp_path: Path) -> None:
             real.push_san(san)
 
         frame_real = _render_board_bgr(real)
-        for _ in range(3):
+        for _ in range(5):
             state.tick(frame_real)
 
         snap = state.snapshot()
@@ -149,15 +152,12 @@ def test_six_ply_drift_force_resync_with_cv2_frame() -> None:
 
     # Trên bàn cờ thật đi 3 ply khác (tổng khoảng cách lệch = 6 ply)
     real = base.copy()
-    real_sans = ("Be7", "O-O", "d6")
-    for san in real_sans:
+    for san in ("Be7", "O-O", "d6"):
         real.push_san(san)
 
-    res = pipe.force_resync(_render_board_bgr(real), max_back=3, max_plies=3)
+    changed = pipe.force_resync(_render_board_bgr(real))
 
-    assert isinstance(res, ResyncResult)
-    assert res.back_steps == 3
-    assert len(res.moves) == 3
+    assert changed is True
     assert pipe.board.fen() == real.fen()
     assert pipe.status == "ok"
 
@@ -180,14 +180,110 @@ def test_five_ply_drift_force_resync_from_cached_probs() -> None:
     for san in ("Nf3", "c5", "e3"):
         real.push_san(san)
 
-    # Đưa 1 khung hình để cập nhật tracker.last_probs (chưa đủ 2 khung cho auto-resync)
+    # Đưa 1 khung hình để cập nhật tracker.last_probs (chưa đủ 3 khung cho auto-resync)
     pipe.process_frame(_render_board_bgr(real))
     assert pipe.board.fen() != real.fen()
 
-    res = pipe.force_resync(max_back=3, max_plies=3)
+    changed = pipe.force_resync()
 
-    assert isinstance(res, ResyncResult)
-    assert res.back_steps == 2
-    assert len(res.moves) == 3
+    assert changed is True
     assert pipe.board.fen() == real.fen()
     assert pipe.status == "ok"
+
+
+def test_auto_resync_throttling_streak_and_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Auto-resync chỉ chạy khi _mismatch_streak >= 3 và cách lần chạy trước >= 0.5 s."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
+    base = chess.Board()
+    for san in ("d4", "d5", "c4", "e6"):
+        base.push_san(san)
+
+    pipe = _make_pipeline(base.fen())
+    pipe.process_frame(_render_board_bgr(base), timestamp=now[0])
+
+    for san in ("Nc3", "Nf6"):
+        pipe.push_uci(pipe.board.parse_san(san).uci())
+
+    real = base.copy()
+    for san in ("Nf3", "c5", "e3"):
+        real.push_san(san)
+    frame_real = _render_board_bgr(real)
+
+    # Khung 1 và 2: streak < 3 -> chưa resync
+    now[0] = 10.1
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe._mismatch_streak == 1
+    assert pipe.board.fen() != real.fen()
+
+    now[0] = 10.2
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe._mismatch_streak == 2
+    assert pipe.board.fen() != real.fen()
+
+    # Khung 3: streak == 3 nhưng chưa đủ 0.5 s kể từ _last_resync_ts -> bị chặn bởi interval
+    pipe._last_resync_ts = 10.0
+    now[0] = 10.3
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe._mismatch_streak == 3
+    assert pipe.board.fen() != real.fen()
+
+    # Khung 4: đủ >= 0.5 s -> resync chạy và phục hồi đúng thế cờ
+    now[0] = 10.6
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe.board.fen() == real.fen()
+    assert pipe._mismatch_streak == 0
+
+
+def test_resync_no_change_on_already_correct_board() -> None:
+    """Thế cờ đã khớp ảnh -> force_resync trả False và lịch sử không đổi."""
+    base = chess.Board()
+    for san in ("e4", "e5", "Nf3"):
+        base.push_san(san)
+
+    pipe = _make_pipeline(chess.STARTING_FEN)
+    for mv in base.move_stack:
+        pipe.push_uci(mv.uci())
+
+    frame_ok = _render_board_bgr(base)
+    prev_fen = pipe.board.fen()
+    prev_stack = list(pipe.board.move_stack)
+
+    assert pipe.force_resync(frame_ok) is False
+    assert pipe.board.fen() == prev_fen
+    assert list(pipe.board.move_stack) == prev_stack
+
+    pipe.process_frame(frame_ok)
+    assert pipe.board.fen() == prev_fen
+    assert list(pipe.board.move_stack) == prev_stack
+    assert pipe._mismatch_streak == 0
+
+
+def test_resync_no_change_on_near_uniform_probabilities() -> None:
+    """Xác suất gần đều -> force_resync và process_frame đều không làm đổi bàn cờ."""
+    base = chess.Board()
+    for san in ("e4", "e5"):
+        base.push_san(san)
+
+    pipe = _make_pipeline(chess.STARTING_FEN)
+    for mv in base.move_stack:
+        pipe.push_uci(mv.uci())
+
+    def _near_uniform(batch: torch.Tensor) -> np.ndarray:
+        n = batch.shape[0]
+        return np.tile(np.array([[0.34, 0.33, 0.33]], dtype=np.float32), (n, 1))
+
+    pipe._classify_fn = _near_uniform
+    frame = _render_board_bgr(base)
+    prev_fen = pipe.board.fen()
+    prev_stack = list(pipe.board.move_stack)
+
+    assert pipe.force_resync(frame) is False
+    assert pipe.board.fen() == prev_fen
+    assert list(pipe.board.move_stack) == prev_stack
+
+    for _ in range(4):
+        pipe.process_frame(frame)
+    assert pipe.board.fen() == prev_fen
+    assert list(pipe.board.move_stack) == prev_stack
