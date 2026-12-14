@@ -30,30 +30,28 @@ VIRTUAL_BOARD_SIZE = 256
 
 
 def _extract_model_checkpoint_meta(model: SquareNet) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Trích xuất model_config và data_config từ đối tượng SquareNet đang chạy."""
-    cfg = getattr(model, "config", None)
-    if cfg is not None:
+    """Trích xuất model_config và data_config chính xác từ đối tượng SquareNet đang chạy."""
+    raw_mc = getattr(model, "model_config", None)
+    if isinstance(raw_mc, dict):
         model_cfg: dict[str, Any] = {
-            "backbone": cfg.backbone,
-            "activation": cfg.activation,
-            "freeze": cfg.freeze,
-            "freeze_n": cfg.freeze_n,
-            "num_classes": cfg.num_classes,
+            **raw_mc,
             "pretrained": False,
             "init_from": None,
         }
-        if getattr(cfg, "imagenet_norm", False):
+        if getattr(model, "imagenet_norm", False):
             model_cfg["imagenet_norm"] = True
     else:
         model_cfg = {
-            "backbone": "small_cnn",
-            "activation": "relu",
-            "freeze": "none",
-            "freeze_n": 0,
-            "num_classes": 3,
+            "backbone": getattr(model, "backbone_name", "small_cnn"),
+            "activation": getattr(model, "activation_name", "relu"),
+            "freeze": getattr(model, "freeze_policy", "none"),
+            "freeze_n": int(getattr(model, "freeze_n", 0)),
+            "num_classes": int(getattr(model, "num_classes", 3)),
             "pretrained": False,
             "init_from": None,
         }
+        if getattr(model, "imagenet_norm", False):
+            model_cfg["imagenet_norm"] = True
 
     loaded_data = getattr(model, "_loaded_data_config", None) or {}
     data_cfg = {
@@ -136,11 +134,8 @@ def finetune_from_captured_boards(
     # Mở khóa các tham số phần phân loại và tầng đặc trưng cuối để thích nghi màu quân mới
     for param in tuned_model.parameters():
         param.requires_grad = True
-    if getattr(tuned_model, "config", None) is not None and tuned_model.config.backbone in {
-        "mobilenet_v3_small",
-        "resnet18",
-    }:
-        tuned_model._apply_freeze("first_n_blocks", 2)
+    if getattr(tuned_model, "backbone_name", "") in {"mobilenet_v3_small", "resnet18"}:
+        tuned_model.apply_freeze("first_n_blocks", 2)
 
     trainable = [p for p in tuned_model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=1e-4)
@@ -550,7 +545,12 @@ class FineTuneDialog:
         self.progress_var.set(100.0)
         ckpt = Path(report["checkpoint"])
         acc_pct = float(report["val_accuracy"]) * 100.0
-        self._on_model_updated(ckpt)
+        try:
+            self._on_model_updated(ckpt)
+        except Exception as exc:
+            self.status_var.set(f"Đã lưu {ckpt} nhưng lỗi nạp nóng: {exc}")
+            messagebox.showerror("Lỗi nạp mô hình mới", str(exc), parent=self.win)
+            return
         msg = (
             f"Hoàn tất học bộ cờ mới ({report['num_boards']} mẫu = {report['num_squares']} ô)!\n"
             f"Độ chính xác kiểm tra: {acc_pct:.1f}%\n"

@@ -90,3 +90,19 @@ def test_gui_finetune_saves_reloadable_checkpoint(tmp_path: Path) -> None:
 
     reloaded = load_model_checkpoint(out_ckpt, device="cpu")
     assert reloaded is not None
+    assert reloaded.backbone_name == "small_cnn"
+
+    # Kiểm tra cả với mobilenet_v3_small để đảm bảo model_config trích xuất đúng kiến trúc
+    mobilenet = build_model({"backbone": "mobilenet_v3_small", "activation": "gelu"})
+    out_mb = tmp_path / "custom_board" / "mb.pt"
+    finetune_from_captured_boards(
+        base_model=mobilenet,
+        samples=samples,
+        out_checkpoint=out_mb,
+        epochs=1,
+        batch_size=64,
+        device="cpu",
+    )
+    reloaded_mb = load_model_checkpoint(out_mb, device="cpu")
+    assert reloaded_mb.backbone_name == "mobilenet_v3_small"
+    assert reloaded_mb.activation_name == "gelu"

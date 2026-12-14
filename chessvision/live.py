@@ -55,6 +55,7 @@ class LiveFrameResult:
     status: str
     fps: float
     moves: tuple[chess.Move, ...] = ()
+    rewritten: bool = False
 
 
 def load_model_checkpoint(
@@ -247,6 +248,7 @@ class LivePipeline:
         self.fps: float = 0.0
         self._last_ts: float | None = None
         self._alt_boards: list[chess.Board] = []
+        self._mismatch_streak: int = 0
 
     def set_calibration(self, calibration: BoardCalibration) -> None:
         """Cập nhật hiệu chuẩn 4 góc và đặt lại bộ đệm tracker."""
@@ -338,6 +340,7 @@ class LivePipeline:
         """Bắt đầu ván mới từ thế cờ xuất phát (hoặc start_fen nếu được cấu hình)."""
         self.board.set_fen(self.start_fen)
         self._alt_boards.clear()
+        self._mismatch_streak = 0
         self.last_move = None
         self.tracker.reset()
         self.status = "no_calibration" if self.calibration is None else "no_change"
@@ -407,6 +410,110 @@ class LivePipeline:
                 return seq_res
         return res
 
+    def _try_auto_rollback_or_amend(
+        self,
+        warped_bgr: np.ndarray,
+        warped_rgb: np.ndarray,
+        track: TrackResult,
+    ) -> tuple[bool, tuple[chess.Move, ...], TrackResult]:
+        """Tự động hoàn tác hoặc đính chính nước vừa đi (vd: nhập thành Kf1 -> O-O) khi ảnh ổn định không khớp."""
+        if (
+            not self.board.move_stack
+            or not track.stable
+            or track.hand_detected
+            or track.status == "ok"
+        ):
+            self._mismatch_streak = 0
+            return False, (), track
+
+        from .decoder import board_to_states as _b2s
+
+        probs = track.probs if (track.probs is not None and track.probs.shape == (64, 3)) else None
+        if probs is None:
+            probs = self.classify_all_squares(warped_bgr)
+
+        cur_states = _b2s(self.board)
+        pred_states = probs.argmax(axis=1)
+        mismatched_cells = int((pred_states != cur_states).sum())
+        if mismatched_cells == 0:
+            self._mismatch_streak = 0
+            return False, (), track
+
+        # Yêu cầu ảnh bàn cờ sau khi thả tay đã đứng yên nhất quán ít nhất 2 khung liên tiếp
+        self._mismatch_streak += 1
+        if self._mismatch_streak < 2:
+            return False, (), track
+
+        log_p = self.decoder._prepare_log_probs(probs)
+        cur_stay_score = float(log_p[np.arange(64), cur_states].sum())
+
+        # Xem điểm tốt nhất nếu đi tiếp một nước hợp lệ từ self.board hiện tại
+        cur_forward = self.decoder.decode(self.board, probs)
+        best_from_cur = max(
+            cur_stay_score,
+            float(cur_forward.score) if cur_forward.status == "ok" else cur_stay_score,
+        )
+
+        prev_board = self.board.copy()
+        prev_board.pop()
+        prev_states = _b2s(prev_board)
+        prev_stay_score = float(log_p[np.arange(64), prev_states].sum())
+
+        # Kịch bản 1: Đính chính nước vừa đi nhầm (vd: nhập thành đặt Vua trước bị chốt Kf1, thả tay ra là O-O)
+        amend_dec = self._decode_on_board(prev_board, probs, allow_two_plies=True)
+        min_gain = max(1.5, float(self.decoder.margin_threshold))
+        if amend_dec.status == "ok" and float(amend_dec.score) >= best_from_cur + min_gain:
+            amend_seq = (
+                amend_dec.moves
+                if amend_dec.moves
+                else ((amend_dec.move,) if amend_dec.move is not None else ())
+            )
+            if amend_seq and tuple(amend_seq) != (self.board.move_stack[-1],):
+                branches = [prev_board]
+                for mv in amend_seq:
+                    branches = self._expand_promotion_Step(branches, mv)
+                self.board = branches[0]
+                self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+                self._alt_boards = branches[1:]
+                self._mismatch_streak = 0
+                self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                self.tracker._last_probs = probs.copy()
+                self.tracker._settle_count = 0
+                self.tracker._pending_activity = False
+                fixed_track = TrackResult(
+                    status="ok",
+                    stable=True,
+                    hand_detected=False,
+                    changed_squares=tuple(range(64)),
+                    probs=probs.copy(),
+                    decode=amend_dec,
+                    frame_diff=track.frame_diff,
+                )
+                return True, tuple(amend_seq), fixed_track
+
+        # Kịch bản 2: Tự động hoàn tác lùi 1 nước khi ảnh thật khớp hẳn với thế cờ trước đó (nhấc quân đặt lại)
+        if prev_stay_score >= best_from_cur + max(2.0, 1.5 * float(self.decoder.margin_threshold)):
+            self.board = prev_board
+            self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+            self._alt_boards.clear()
+            self._mismatch_streak = 0
+            self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            self.tracker._last_probs = probs.copy()
+            self.tracker._settle_count = 0
+            self.tracker._pending_activity = False
+            undone_track = TrackResult(
+                status="no_change",
+                stable=True,
+                hand_detected=False,
+                changed_squares=tuple(range(64)),
+                probs=probs.copy(),
+                decode=None,
+                frame_diff=track.frame_diff,
+            )
+            return True, (), undone_track
+
+        return False, (), track
+
     def process_frame(
         self,
         frame_bgr: np.ndarray,
@@ -430,7 +537,9 @@ class LivePipeline:
         )
 
         applied_moves: tuple[chess.Move, ...] = ()
+        rewritten: bool = False
         if track.status == "ok" and track.decode is not None:
+            self._mismatch_streak = 0
             seq = (
                 track.decode.moves
                 if track.decode.moves
@@ -535,6 +644,7 @@ class LivePipeline:
                     self.tracker._pending_activity = False
 
                     applied_moves = best_seq
+                    rewritten = True
                     track = TrackResult(
                         status="ok",
                         stable=True,
@@ -544,6 +654,14 @@ class LivePipeline:
                         decode=best_dec,
                         frame_diff=track.frame_diff,
                     )
+
+        if not applied_moves and not rewritten:
+            did_rollback, amended_moves, track = self._try_auto_rollback_or_amend(
+                warped_bgr, warped_rgb, track
+            )
+            if did_rollback:
+                rewritten = True
+                applied_moves = amended_moves
 
         applied_move = applied_moves[-1] if applied_moves else None
 
@@ -556,6 +674,7 @@ class LivePipeline:
             status=self.status,
             fps=fps,
             moves=applied_moves,
+            rewritten=rewritten,
         )
 
 

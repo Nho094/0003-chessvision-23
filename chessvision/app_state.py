@@ -317,6 +317,13 @@ class AppState:
                 if result.moves
                 else ((result.move,) if result.move is not None else ())
             )
+            if getattr(result, "rewritten", False):
+                self._sync_moves_with_pipeline_locked()
+                self._warning = None
+                self._clear_eval_locked()
+                self._schedule_suggestion_locked()
+                return self._snapshot_locked()
+
             if moves_to_record:
                 stack_ucis = [m.uci() for m in self.pipeline.board.move_stack]
                 prev_ucis = [m.uci for m in self._moves]
