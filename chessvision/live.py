@@ -251,6 +251,11 @@ class LivePipeline:
         self._alt_boards: list[chess.Board] = []
         self._mismatch_streak: int = 0
         self._last_resync_ts: float | None = None
+        self._pending_resync: tuple[int, tuple[chess.Move, ...]] | None = None
+        self._resync_cooldown_until: float = 0.0
+        self._last_resync_replaced_fen: str | None = None
+        self._last_resync_replaced_until: float = 0.0
+        self.last_resync_notice: str | None = None
 
     def set_calibration(self, calibration: BoardCalibration) -> None:
         """Cập nhật hiệu chuẩn 4 góc và đặt lại bộ đệm tracker."""
@@ -277,6 +282,8 @@ class LivePipeline:
                     kept_alts.append(alt)
         self._alt_boards = kept_alts
         self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+        self._mismatch_streak = 0
+        self._pending_resync = None
         self.tracker.reset()
         self.status = "no_change"
         return popped
@@ -310,6 +317,7 @@ class LivePipeline:
                 seen.add(key)
                 self._alt_boards.append(cand_b)
         self._mismatch_streak = 0
+        self._pending_resync = None
         self.tracker.reset()
         self.status = "ok"
         return move
@@ -365,6 +373,11 @@ class LivePipeline:
         self._alt_boards.clear()
         self._mismatch_streak = 0
         self._last_resync_ts = None
+        self._pending_resync = None
+        self._resync_cooldown_until = 0.0
+        self._last_resync_replaced_fen = None
+        self._last_resync_replaced_until = 0.0
+        self.last_resync_notice = None
         self.last_move = None
         self.tracker.reset()
         self.status = "no_calibration" if self.calibration is None else "no_change"
@@ -484,11 +497,31 @@ class LivePipeline:
 
         prev_fen = self.board.fen()
         prev_stack = tuple(self.board.move_stack)
+        notice = self._format_resync_notice(res)
         self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
+        self._pending_resync = None
         changed = self.board.fen() != prev_fen or tuple(self.board.move_stack) != prev_stack
         if changed:
+            self.last_resync_notice = notice
             self.status = "ok" if res.moves else "no_change"
         return changed
+
+    def _format_resync_notice(self, res: ResyncResult) -> str:
+        """Tạo chuỗi thông báo ngắn tiếng Việt mô tả thao tác tự đồng bộ."""
+        parts: list[str] = []
+        if res.back_steps > 0:
+            parts.append(f"lùi {res.back_steps} nước")
+        if res.moves:
+            tmp = self.board.copy()
+            for _ in range(res.back_steps):
+                tmp.pop()
+            sans: list[str] = []
+            for mv in res.moves:
+                sans.append(tmp.san(mv))
+                tmp.push(mv)
+            parts.append(f"đi {' '.join(sans)}")
+        detail = ", ".join(parts) if parts else "cập nhật thế cờ"
+        return f"Đã tự đồng bộ: {detail}"
 
     def _try_auto_rollback_or_amend(
         self,
@@ -503,6 +536,7 @@ class LivePipeline:
             or track.status == "ok"
         ):
             self._mismatch_streak = 0
+            self._pending_resync = None
             return False, (), track
 
         probs = track.probs if (track.probs is not None and track.probs.shape == (64, 3)) else None
@@ -514,15 +548,18 @@ class LivePipeline:
         mismatched_cells = int((pred_states != cur_states).sum())
         if mismatched_cells == 0:
             self._mismatch_streak = 0
+            self._pending_resync = None
             return False, (), track
 
-        # Chỉ gọi resync_search khi lệch ít nhất 3 khung liên tiếp và cách lần chạy trước >= 0.5 s
+        # Chỉ chạy khi lệch ít nhất 5 khung liên tiếp, hết thời gian nghỉ 3 s và cách lần chạy trước >= 1.0 s
         self._mismatch_streak += 1
-        if self._mismatch_streak < 3:
+        if self._mismatch_streak < 5:
             return False, (), track
 
         now = time.perf_counter()
-        if self._last_resync_ts is not None and (now - self._last_resync_ts) < 0.5:
+        if now < self._resync_cooldown_until:
+            return False, (), track
+        if self._last_resync_ts is not None and (now - self._last_resync_ts) < 1.0:
             return False, (), track
         self._last_resync_ts = now
 
@@ -532,9 +569,37 @@ class LivePipeline:
             margin_threshold=float(self.decoder.margin_threshold),
         )
         if res is None:
+            self._pending_resync = None
             return False, (), track
 
+        # Chống nhảy qua lại: không áp dụng kết quả quay về đúng thế cờ vừa bị thay đi trong 10 s
+        if self._last_resync_replaced_fen is not None and now < self._last_resync_replaced_until:
+            cand_board = self.board.copy()
+            for _ in range(res.back_steps):
+                cand_board.pop()
+            for mv in res.moves:
+                cand_board.push(mv)
+            if cand_board.epd() == self._last_resync_replaced_fen:
+                self._pending_resync = None
+                return False, (), track
+
+        # Chỉ áp dụng khi hai lần gọi liên tiếp trả cùng một kết quả
+        res_key = (res.back_steps, res.moves)
+        if self._pending_resync is None:
+            self._pending_resync = res_key
+            return False, (), track
+        if self._pending_resync != res_key:
+            self._pending_resync = None
+            return False, (), track
+
+        replaced_epd = self.board.epd()
+        notice = self._format_resync_notice(res)
         self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
+        self._pending_resync = None
+        self._resync_cooldown_until = now + 3.0
+        self._last_resync_replaced_fen = replaced_epd
+        self._last_resync_replaced_until = now + 10.0
+        self.last_resync_notice = notice
 
         if res.moves:
             dec_obj = DecodeResult(
@@ -592,6 +657,7 @@ class LivePipeline:
         rewritten: bool = False
         if track.status == "ok" and track.decode is not None:
             self._mismatch_streak = 0
+            self._pending_resync = None
             seq = (
                 track.decode.moves
                 if track.decode.moves

@@ -82,8 +82,29 @@ def _make_state(tmp_path: Path, start_fen: str) -> AppState:
     return AppState(_make_pipeline(start_fen), games_dir=tmp_path / "games", enable_suggestions=False)
 
 
-def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(tmp_path: Path) -> None:
-    """Máy nhận nhầm Re8 thay vì gxh6 trong chuỗi Bxh6 gxh6 Qxh6 -> tự lùi và đồng bộ đúng."""
+def _advance_auto_resync(
+    tick_fn,
+    frame: np.ndarray,
+    now: list[float],
+    *,
+    frames_before_first: int = 5,
+) -> None:
+    """Đẩy đủ khung ổn định (>=5) và 2 lần gọi resync cách nhau >=1.0 s để kích hoạt tự đồng bộ."""
+    for _ in range(frames_before_first):
+        now[0] += 0.1
+        tick_fn(frame)
+    now[0] += 1.1
+    tick_fn(frame)
+
+
+def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Máy nhận nhầm Re8 thay vì gxh6 trong chuỗi Bxh6 gxh6 Qxh6 (lùi 1, tiến 2) -> tự đồng bộ đúng."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
     state = _make_state(tmp_path, _BXH6_START_FEN)
     try:
         base = chess.Board(_BXH6_START_FEN)
@@ -92,8 +113,10 @@ def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(tmp_path: Path) -> None:
         # Máy nhận đúng Bxh6 nhưng chốt nhầm Re8 thay vì gxh6
         wrong = base.copy()
         wrong.push_san("Bxh6")
+        now[0] += 0.1
         state.tick(_render_board_bgr(wrong))
         wrong.push_san("Re8")
+        now[0] += 0.1
         state.tick(_render_board_bgr(wrong))
         assert [m.san for m in state.snapshot().moves] == ["Bxh6", "Re8"]
 
@@ -103,42 +126,54 @@ def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(tmp_path: Path) -> None:
             real.push_san(san)
 
         frame_real = _render_board_bgr(real)
-        for _ in range(4):
-            state.tick(frame_real)
+        _advance_auto_resync(state.tick, frame_real, now)
 
         snap = state.snapshot()
         assert [m.san for m in snap.moves] == ["Bxh6", "gxh6", "Qxh6"]
         assert snap.fen == real.fen()
         assert snap.warning is None
+        assert state.pipeline.last_resync_notice is not None
+        assert state.pipeline.last_resync_notice.startswith("Đã tự đồng bộ:")
     finally:
         state.close()
 
 
-def test_bxh6_gxh6_qxh6_missed_captures_auto_resync(tmp_path: Path) -> None:
-    """Bỏ lỡ toàn bộ chuỗi 3 ply Bxh6 gxh6 Qxh6 -> tự động đồng bộ lại khi bàn cờ ổn định."""
-    state = _make_state(tmp_path, _BXH6_START_FEN)
+def test_five_ply_drift_exceeds_limit_no_auto_resync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lệch 5 ply (2 nước sai + 3 nước thật, vượt max_forward=2) -> không tự đồng bộ và lịch sử không đổi."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
+    base = chess.Board()
+    for san in ("d4", "d5", "c4", "e6"):
+        base.push_san(san)
+
+    state = _make_state(tmp_path, base.fen())
     try:
-        base = chess.Board(_BXH6_START_FEN)
         state.tick(_render_board_bgr(base))
+        state.push_uci(state.pipeline.board.parse_san("Nc3").uci())
+        state.push_uci(state.pipeline.board.parse_san("Nf6").uci())
+        prev_fen = state.snapshot().fen
+        prev_moves = [m.san for m in state.snapshot().moves]
 
         real = base.copy()
-        for san in ("Bxh6", "gxh6", "Qxh6"):
+        for san in ("Nf3", "c5", "e3"):
             real.push_san(san)
 
         frame_real = _render_board_bgr(real)
-        for _ in range(5):
-            state.tick(frame_real)
+        _advance_auto_resync(state.tick, frame_real, now)
 
         snap = state.snapshot()
-        assert [m.san for m in snap.moves] == ["Bxh6", "gxh6", "Qxh6"]
-        assert snap.fen == real.fen()
-        assert snap.warning is None
+        assert [m.san for m in snap.moves] == prev_moves
+        assert snap.fen == prev_fen
     finally:
         state.close()
 
 
-def test_six_ply_drift_force_resync_with_cv2_frame() -> None:
-    """Lệch 6 ply (3 nước sai trên pipeline + 3 nước thật trên bàn) -> force_resync(frame_bgr) phục hồi."""
+def test_two_ply_drift_force_resync_with_cv2_frame() -> None:
+    """Lệch trong giới hạn (1 nước sai + 2 nước thật) -> force_resync(frame_bgr) phục hồi."""
     base = chess.Board()
     for san in ("e4", "e5", "Nf3", "Nc6", "Bc4"):
         base.push_san(san)
@@ -146,13 +181,12 @@ def test_six_ply_drift_force_resync_with_cv2_frame() -> None:
     pipe = _make_pipeline(base.fen())
     pipe.process_frame(_render_board_bgr(base))
 
-    # Pipeline ghi nhận sai 3 ply liên tiếp
-    for san in ("Nf6", "d3", "Bc5"):
-        pipe.push_uci(pipe.board.parse_san(san).uci())
+    # Pipeline ghi nhận sai 1 ply
+    pipe.push_uci(pipe.board.parse_san("Nf6").uci())
 
-    # Trên bàn cờ thật đi 3 ply khác (tổng khoảng cách lệch = 6 ply)
+    # Trên bàn cờ thật đi 2 ply khác (lùi 1, tiến 2)
     real = base.copy()
-    for san in ("Be7", "O-O", "d6"):
+    for san in ("Be7", "O-O"):
         real.push_san(san)
 
     changed = pipe.force_resync(_render_board_bgr(real))
@@ -162,8 +196,8 @@ def test_six_ply_drift_force_resync_with_cv2_frame() -> None:
     assert pipe.status == "ok"
 
 
-def test_five_ply_drift_force_resync_from_cached_probs() -> None:
-    """Lệch 5 ply (2 nước sai + 3 nước thật) -> force_resync() dùng xác suất đã cache để phục hồi."""
+def test_five_ply_drift_exceeds_limit_force_resync_returns_false() -> None:
+    """Lệch 5 ply (2 nước sai + 3 nước thật, vượt giới hạn 2 ply) -> force_resync không đổi lịch sử."""
     base = chess.Board()
     for san in ("d4", "d5", "c4", "e6"):
         base.push_san(san)
@@ -171,16 +205,37 @@ def test_five_ply_drift_force_resync_from_cached_probs() -> None:
     pipe = _make_pipeline(base.fen())
     pipe.process_frame(_render_board_bgr(base))
 
-    # Pipeline ghi nhận sai 2 ply
     for san in ("Nc3", "Nf6"):
         pipe.push_uci(pipe.board.parse_san(san).uci())
+    prev_fen = pipe.board.fen()
+    prev_stack = list(pipe.board.move_stack)
 
-    # Trên bàn cờ thật đi 3 ply khác (tổng khoảng cách lệch = 5 ply)
     real = base.copy()
     for san in ("Nf3", "c5", "e3"):
         real.push_san(san)
 
-    # Đưa 1 khung hình để cập nhật tracker.last_probs (chưa đủ 3 khung cho auto-resync)
+    changed = pipe.force_resync(_render_board_bgr(real))
+
+    assert changed is False
+    assert pipe.board.fen() == prev_fen
+    assert list(pipe.board.move_stack) == prev_stack
+
+
+def test_two_ply_drift_force_resync_from_cached_probs() -> None:
+    """Lệch 2 ply tiến (sót 2 nước) -> force_resync() dùng xác suất đã cache để phục hồi."""
+    base = chess.Board()
+    for san in ("d4", "d5", "c4", "e6"):
+        base.push_san(san)
+
+    pipe = _make_pipeline(base.fen())
+    pipe.process_frame(_render_board_bgr(base))
+
+    # Trên bàn cờ thật đi 2 ply bị bỏ sót
+    real = base.copy()
+    for san in ("Nf3", "c5"):
+        real.push_san(san)
+
+    # Đưa 1 khung hình để cập nhật tracker.last_probs (chưa đủ 5 khung cho auto-resync)
     pipe.process_frame(_render_board_bgr(real))
     assert pipe.board.fen() != real.fen()
 
@@ -191,8 +246,56 @@ def test_five_ply_drift_force_resync_from_cached_probs() -> None:
     assert pipe.status == "ok"
 
 
-def test_auto_resync_throttling_streak_and_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Auto-resync chỉ chạy khi _mismatch_streak >= 3 và cách lần chạy trước >= 0.5 s."""
+def test_auto_resync_requires_streak_five_and_two_confirmations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto-resync chỉ chạy khi streak >= 5, cách nhau >= 1.0 s và 2 lần liên tiếp cùng kết quả."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
+    base = chess.Board()
+    for san in ("d4", "d5", "c4", "e6"):
+        base.push_san(san)
+
+    pipe = _make_pipeline(base.fen())
+    pipe.process_frame(_render_board_bgr(base), timestamp=now[0])
+    pipe.push_uci(pipe.board.parse_san("Nc3").uci())
+
+    real = base.copy()
+    for san in ("Nf3", "c5"):
+        real.push_san(san)
+    frame_real = _render_board_bgr(real)
+
+    # 4 khung đầu: streak < 5 -> chưa chạy resync
+    for idx in range(1, 5):
+        now[0] += 0.1
+        pipe.process_frame(frame_real, timestamp=now[0])
+        assert pipe._mismatch_streak == idx
+        assert pipe.board.fen() != real.fen()
+
+    # Khung 5: streak == 5 -> lần gọi resync thứ nhất chỉ ghi nhớ, CHƯA đổi board
+    now[0] += 0.1
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe._mismatch_streak == 5
+    assert pipe.board.fen() != real.fen()
+    assert pipe._pending_resync is not None
+
+    # Khung 6 sau 0.5 s (< 1.0 s): bị chặn bởi interval -> vẫn chưa đổi board
+    now[0] += 0.5
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe.board.fen() != real.fen()
+
+    # Khung 7 sau >= 1.0 s kể từ lần gọi trước: lần gọi thứ hai cùng kết quả -> áp dụng!
+    now[0] += 0.6
+    pipe.process_frame(frame_real, timestamp=now[0])
+    assert pipe.board.fen() == real.fen()
+    assert pipe._mismatch_streak == 0
+    assert pipe.last_resync_notice is not None
+    assert "lùi 1 nước" in pipe.last_resync_notice
+
+
+def test_auto_resync_anti_oscillation_within_10s(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sau khi tự đồng bộ từ A -> B, không nhảy ngược về A trong vòng 10 s."""
     now = [10.0]
     monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
 
@@ -203,37 +306,25 @@ def test_auto_resync_throttling_streak_and_interval(monkeypatch: pytest.MonkeyPa
     pipe = _make_pipeline(base.fen())
     pipe.process_frame(_render_board_bgr(base), timestamp=now[0])
 
-    for san in ("Nc3", "Nf6"):
-        pipe.push_uci(pipe.board.parse_san(san).uci())
+    # Thế A: đi Nc3
+    board_a = base.copy()
+    board_a.push_san("Nc3")
+    pipe.push_uci(pipe.board.parse_san("Nc3").uci())
+    frame_a = _render_board_bgr(board_a)
 
-    real = base.copy()
-    for san in ("Nf3", "c5", "e3"):
-        real.push_san(san)
-    frame_real = _render_board_bgr(real)
+    # Thế B: lùi Nc3 và đi Nf3
+    board_b = base.copy()
+    board_b.push_san("Nf3")
+    frame_b = _render_board_bgr(board_b)
 
-    # Khung 1 và 2: streak < 3 -> chưa resync
-    now[0] = 10.1
-    pipe.process_frame(frame_real, timestamp=now[0])
-    assert pipe._mismatch_streak == 1
-    assert pipe.board.fen() != real.fen()
+    # Tự đồng bộ A -> B
+    _advance_auto_resync(lambda f: pipe.process_frame(f, timestamp=now[0]), frame_b, now)
+    assert pipe.board.fen() == board_b.fen()
 
-    now[0] = 10.2
-    pipe.process_frame(frame_real, timestamp=now[0])
-    assert pipe._mismatch_streak == 2
-    assert pipe.board.fen() != real.fen()
-
-    # Khung 3: streak == 3 nhưng chưa đủ 0.5 s kể từ _last_resync_ts -> bị chặn bởi interval
-    pipe._last_resync_ts = 10.0
-    now[0] = 10.3
-    pipe.process_frame(frame_real, timestamp=now[0])
-    assert pipe._mismatch_streak == 3
-    assert pipe.board.fen() != real.fen()
-
-    # Khung 4: đủ >= 0.5 s -> resync chạy và phục hồi đúng thế cờ
-    now[0] = 10.6
-    pipe.process_frame(frame_real, timestamp=now[0])
-    assert pipe.board.fen() == real.fen()
-    assert pipe._mismatch_streak == 0
+    # Sau 3.5 s (đã qua thời gian nghỉ 3 s nhưng vẫn trong 10 s): khung hình quay lại A
+    now[0] += 3.5
+    _advance_auto_resync(lambda f: pipe.process_frame(f, timestamp=now[0]), frame_a, now)
+    assert pipe.board.fen() == board_b.fen()
 
 
 def test_resync_no_change_on_already_correct_board() -> None:

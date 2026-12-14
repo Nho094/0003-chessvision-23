@@ -7,8 +7,10 @@ from pathlib import Path
 import chess
 import cv2
 import numpy as np
+import pytest
 import torch
 
+import chessvision.live as live_mod
 from chessvision.app_state import AppState
 from chessvision.board_warp import BoardCalibration
 from chessvision.decoder import MoveDecoder
@@ -66,8 +68,23 @@ def _make_state(tmp_path: Path, start_fen: str) -> AppState:
     return AppState(pipe, games_dir=tmp_path / "games", enable_suggestions=False)
 
 
-def test_castling_premature_king_step_auto_amends_to_castling(tmp_path: Path) -> None:
+def _advance_auto_resync(state: AppState, frame: np.ndarray, now: list[float]) -> None:
+    """Đẩy đủ 5 khung ổn định và 2 lần gọi resync cách nhau >= 1.0 s."""
+    for _ in range(5):
+        now[0] += 0.1
+        state.tick(frame)
+    now[0] += 1.1
+    state.tick(frame)
+
+
+def test_castling_premature_king_step_auto_amends_to_castling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Nhập thành: máy lỡ bắt vội Kf1 (e1f1), khi thả tay ra là O-O (e1g1) thì tự hoàn tác Kf1 -> O-O."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
     start_fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1"
     state = _make_state(tmp_path, start_fen)
     try:
@@ -77,6 +94,7 @@ def test_castling_premature_king_step_auto_amends_to_castling(tmp_path: Path) ->
         # Nhịp 1: người chơi đặt Vua qua 1 ô (hoặc bóng tay làm máy chốt nhầm Kf1)
         b_wrong_king = b_init.copy()
         b_wrong_king.push_uci("e1f1")
+        now[0] += 0.1
         state.tick(_render_board_bgr(b_wrong_king))
         assert [m.san for m in state.snapshot().moves] == ["Kf1"]
 
@@ -84,8 +102,7 @@ def test_castling_premature_king_step_auto_amends_to_castling(tmp_path: Path) ->
         b_castled = b_init.copy()
         b_castled.push_uci("e1g1")
         frame_castled = _render_board_bgr(b_castled)
-        for _ in range(3):
-            state.tick(frame_castled)
+        _advance_auto_resync(state, frame_castled, now)
 
         snap = state.snapshot()
         assert [m.uci for m in snap.moves] == ["e1g1"]
@@ -95,8 +112,14 @@ def test_castling_premature_king_step_auto_amends_to_castling(tmp_path: Path) ->
         state.close()
 
 
-def test_phantom_or_taken_back_move_auto_undoes_to_match_camera(tmp_path: Path) -> None:
+def test_phantom_or_taken_back_move_auto_undoes_to_match_camera(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Máy lỡ chốt nhầm nước đi (hoặc người chơi đi lại trên bàn thật), thả tay ra tự hoàn tác khớp ảnh."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
     state = _make_state(tmp_path, chess.STARTING_FEN)
     try:
         b_start = chess.Board()
@@ -105,13 +128,13 @@ def test_phantom_or_taken_back_move_auto_undoes_to_match_camera(tmp_path: Path) 
         # Máy chốt nước e2e4
         b_e4 = b_start.copy()
         b_e4.push_uci("e2e4")
+        now[0] += 0.1
         state.tick(_render_board_bgr(b_e4))
         assert [m.uci for m in state.snapshot().moves] == ["e2e4"]
 
         # Khi thả tay ra, trên bàn cờ thật quân tốt thực tế vẫn đang ở e2 (b_start)
         frame_start = _render_board_bgr(b_start)
-        for _ in range(3):
-            state.tick(frame_start)
+        _advance_auto_resync(state, frame_start, now)
 
         snap = state.snapshot()
         assert snap.moves == []
@@ -120,8 +143,14 @@ def test_phantom_or_taken_back_move_auto_undoes_to_match_camera(tmp_path: Path) 
         state.close()
 
 
-def test_missed_bg7_causing_wrong_rg8_auto_resyncs_full_castling_sequence(tmp_path: Path) -> None:
-    """Mô phỏng đúng ca thực tế: sót Bg7 + Trắng đi Ng5 + Đen O-O bị đoán nhầm Rg8 -> tự phục hồi Bg7, Ng5, O-O."""
+def test_missed_castling_within_two_plies_auto_resyncs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sót chuỗi 2 ply (d3 và O-O) nằm trong giới hạn max_forward=2 -> tự phục hồi đúng."""
+    now = [10.0]
+    monkeypatch.setattr(live_mod.time, "perf_counter", lambda: now[0])
+
     # Thế cờ sau 5... g6
     fen_after_g6 = "r1bqkb1r/pp1ppp1p/2n2np1/2p5/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 w kq - 0 6"
     state = _make_state(tmp_path, fen_after_g6)
@@ -129,22 +158,17 @@ def test_missed_bg7_causing_wrong_rg8_auto_resyncs_full_castling_sequence(tmp_pa
         b_base = chess.Board(fen_after_g6)
         state.tick(_render_board_bgr(b_base))
 
-        # Giả sử Trắng đi Ng5 (f3g5) được nhận đúng, nhưng sau đó máy lỡ nhận nhầm Đen đi Rg8 (h8g8)
-        b_wrong = b_base.copy()
-        b_wrong.push_uci("f3g5")
-        b_wrong.push_uci("h8g8")
+        # Pipeline đã nhận 6. Ng5 Bg7, nhưng bỏ lỡ 7. d3 O-O (2 ply tiến)
         state.push_uci("f3g5")
-        state.push_uci("h8g8")
-        assert [m.san for m in state.snapshot().moves] == ["Ng5", "Rg8"]
+        state.push_uci("f8g7")
+        assert [m.san for m in state.snapshot().moves] == ["Ng5", "Bg7"]
 
-        # Nhưng trên bàn cờ thật ngoài đời thực ra là: 6. Ng5 Bg7 7. d3 O-O!
         b_real = b_base.copy()
         for uci in ("f3g5", "f8g7", "d2d3", "e8g8"):
             b_real.push_uci(uci)
 
         frame_real = _render_board_bgr(b_real)
-        for _ in range(3):
-            state.tick(frame_real)
+        _advance_auto_resync(state, frame_real, now)
 
         snap = state.snapshot()
         assert [m.san for m in snap.moves] == ["Ng5", "Bg7", "d3", "O-O"]
