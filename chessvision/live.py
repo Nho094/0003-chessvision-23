@@ -250,6 +250,7 @@ class LivePipeline:
         self._last_ts: float | None = None
         self._alt_boards: list[chess.Board] = []
         self._mismatch_streak: int = 0
+        self._last_resync_ts: float | None = None
 
     def set_calibration(self, calibration: BoardCalibration) -> None:
         """Cập nhật hiệu chuẩn 4 góc và đặt lại bộ đệm tracker."""
@@ -363,6 +364,7 @@ class LivePipeline:
         self.board.set_fen(self.start_fen)
         self._alt_boards.clear()
         self._mismatch_streak = 0
+        self._last_resync_ts = None
         self.last_move = None
         self.tracker.reset()
         self.status = "no_calibration" if self.calibration is None else "no_change"
@@ -457,49 +459,36 @@ class LivePipeline:
         self.tracker._settle_count = 0
         self.tracker._pending_activity = False
 
-    def force_resync(
-        self,
-        frame_bgr: np.ndarray | None = None,
-        *,
-        max_back: int = 3,
-        max_plies: int = 3,
-        beam_width: int = 16,
-        margin_threshold: float | None = None,
-        min_gain: float | None = None,
-    ) -> ResyncResult | None:
+    def force_resync(self, frame_bgr: np.ndarray | None = None) -> bool:
         """Chủ động đồng bộ lại thế cờ từ khung hình hiện tại hoặc xác suất mới nhất."""
         warped_rgb: np.ndarray | None = None
         if frame_bgr is not None:
             if self.calibration is None:
-                return None
+                return False
             warped_bgr = self.calibration.warp(frame_bgr)
             warped_rgb = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2RGB)
             probs = self.classify_all_squares(warped_bgr)
         else:
             probs = self.tracker.last_probs
             if probs is None or probs.shape != (64, 3):
-                return None
+                return False
 
-        thr = float(self.decoder.margin_threshold) if margin_threshold is None else float(margin_threshold)
-        gain = max(2.0, 1.5 * thr) if min_gain is None else float(min_gain)
+        self._last_resync_ts = time.perf_counter()
         res = resync_search(
             self.board,
             probs,
-            max_back=max_back,
-            max_plies=max_plies,
-            beam_width=beam_width,
-            margin_threshold=thr,
-            min_gain=gain,
-            step_penalty=0.15,
-            default_promotion=self.decoder.default_promotion,
-            eps=self.decoder.eps,
+            margin_threshold=float(self.decoder.margin_threshold),
         )
         if res is None:
-            return None
+            return False
 
+        prev_fen = self.board.fen()
+        prev_stack = tuple(self.board.move_stack)
         self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
-        self.status = "ok" if res.moves else "no_change"
-        return res
+        changed = self.board.fen() != prev_fen or tuple(self.board.move_stack) != prev_stack
+        if changed:
+            self.status = "ok" if res.moves else "no_change"
+        return changed
 
     def _try_auto_rollback_or_amend(
         self,
@@ -507,7 +496,7 @@ class LivePipeline:
         warped_rgb: np.ndarray,
         track: TrackResult,
     ) -> tuple[bool, tuple[chess.Move, ...], TrackResult]:
-        """Tự động hoàn tác / bù nước bị sót (tới 3 ply, vd sót Bg7 rồi O-O bị nhầm Rg8) khi thả tay ra."""
+        """Tự động hoàn tác / bù nước bị sót khi ảnh bàn cờ ổn định lệch khỏi thế hiện tại."""
         if (
             not track.stable
             or track.hand_detected
@@ -527,24 +516,20 @@ class LivePipeline:
             self._mismatch_streak = 0
             return False, (), track
 
-        # Yêu cầu ảnh bàn cờ sau khi thả tay đã đứng yên nhất quán ít nhất 2 khung liên tiếp
+        # Chỉ gọi resync_search khi lệch ít nhất 3 khung liên tiếp và cách lần chạy trước >= 0.5 s
         self._mismatch_streak += 1
-        if self._mismatch_streak < 2:
+        if self._mismatch_streak < 3:
             return False, (), track
 
-        thr = float(self.decoder.margin_threshold)
-        min_gain = max(2.0, 1.5 * thr)
+        now = time.perf_counter()
+        if self._last_resync_ts is not None and (now - self._last_resync_ts) < 0.5:
+            return False, (), track
+        self._last_resync_ts = now
+
         res = resync_search(
             self.board,
             probs,
-            max_back=3,
-            max_plies=3,
-            beam_width=16,
-            margin_threshold=thr,
-            min_gain=min_gain,
-            step_penalty=0.15,
-            default_promotion=self.decoder.default_promotion,
-            eps=self.decoder.eps,
+            margin_threshold=float(self.decoder.margin_threshold),
         )
         if res is None:
             return False, (), track
@@ -651,10 +636,7 @@ class LivePipeline:
             self._alt_boards
             and track.stable
             and not track.hand_detected
-            and (
-                track.status in ("uncertain", "lost")
-                or (track.status == "no_change" and bool(track.changed_squares))
-            )
+            and track.status in ("uncertain", "lost", "no_change")
         ):
             # Nhánh mặc định (=Q) bị bí hoặc tưởng nhầm no_change (vd: quân phong đi chữ L, =Q bị Pat, =Q chiếu Vua khác thực tế)
             probs = track.probs if track.probs is not None else self.tracker.last_probs
