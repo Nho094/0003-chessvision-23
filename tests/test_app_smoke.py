@@ -125,6 +125,30 @@ class _FakeTkModule:
     Text = _FakeText
 
 
+class _FakeCombobox(_FakeWidget):
+    def __init__(self, master: Any = None, **kwargs: Any) -> None:
+        super().__init__(master, **kwargs)
+        self._value: str = ""
+        self._index: int = -1
+
+    def current(self, index: int | None = None) -> int:
+        if index is None:
+            return self._index
+        values = list(self.config.get("values") or ())
+        self._index = int(index)
+        if 0 <= self._index < len(values):
+            self._value = str(values[self._index])
+        return self._index
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value: str) -> None:
+        self._value = str(value)
+        values = list(self.config.get("values") or ())
+        self._index = values.index(self._value) if self._value in values else -1
+
+
 class _FakeTtkModule:
     Frame = _FakeWidget
     LabelFrame = _FakeWidget
@@ -132,6 +156,7 @@ class _FakeTtkModule:
     Button = _FakeWidget
     Checkbutton = _FakeWidget
     Entry = _FakeWidget
+    Combobox = _FakeCombobox
 
 
 def _make_app_state(tmp_path: Path) -> AppState:
@@ -579,3 +604,119 @@ def test_moves_to_report_rows_preserves_stockfish_fields() -> None:
     ans = coach.ask("Nước 1 Đen nên đi gì tốt hơn?")
     assert "e5" in ans
     assert "160" in ans
+
+
+def test_switch_camera_success_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """switch_camera đổi cap mới, xóa calibration và ghi camera.json khi thành công; giữ cap cũ khi lỗi."""
+    import json
+    from chessvision.board_warp import BoardCalibration
+
+    monkeypatch.setattr(app_mod, "tk", _FakeTkModule)
+    monkeypatch.setattr(app_mod, "ttk", _FakeTtkModule)
+    monkeypatch.setattr("chessvision.camera_utils.get_app_root", lambda: tmp_path)
+
+    class _FakeCap:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.released = False
+
+        def release(self) -> None:
+            self.released = True
+
+    old_cap = _FakeCap("old")
+    new_cap = _FakeCap("new")
+
+    state = _make_app_state(tmp_path)
+    state.pipeline.calibration = BoardCalibration(
+        corners=np.array([[0, 0], [100, 0], [100, 100], [0, 100]], dtype=np.float32)
+    )
+    gui = app_mod.ChessVisionApp(
+        root=_FakeRoot(),  # type: ignore[arg-type]
+        app_state=state,
+        cap=old_cap,
+        calibration_path=tmp_path / "cal.json",
+        env={},
+        auto_poll=False,
+        camera_source=0,
+    )
+    try:
+        assert isinstance(gui.camera_combo, _FakeCombobox)
+
+        monkeypatch.setattr(app_mod, "open_camera", lambda src: (new_cap, []))
+        assert gui.switch_camera(2) is True
+        assert gui.cap is new_cap
+        assert gui.camera_source == 2
+        assert old_cap.released is True
+        assert state.pipeline.calibration is None
+        assert state.pipeline.status == "no_calibration"
+        pref_file = tmp_path / "camera.json"
+        assert pref_file.is_file()
+        assert json.loads(pref_file.read_text(encoding="utf-8")) == {"source": 2}
+
+        def _fail_open(_src: Any) -> Any:
+            raise app_mod.CameraError("camera busy")
+
+        monkeypatch.setattr(app_mod, "open_camera", _fail_open)
+        assert gui.switch_camera(9) is False
+        assert gui.cap is new_cap
+        assert new_cap.released is False
+        assert "Không mở được camera" in gui.status_var.get()
+    finally:
+        gui.close()
+
+
+def test_main_does_not_crash_when_open_camera_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """main() không sập khi open_camera ném CameraError; đặt cap=None và hiện cảnh báo."""
+    created_apps: list[app_mod.ChessVisionApp] = []
+
+    class _FakeMainRoot(_FakeRoot):
+        def protocol(self, _name: str, _cb: Any) -> None:
+            pass
+
+        def mainloop(self) -> None:
+            pass
+
+        def destroy(self) -> None:
+            pass
+
+    monkeypatch.setattr(app_mod, "tk", _FakeTkModule)
+    monkeypatch.setattr(app_mod, "ttk", _FakeTtkModule)
+    monkeypatch.setattr(app_mod.tk, "Tk", _FakeMainRoot, raising=False)
+    monkeypatch.setattr(
+        app_mod,
+        "load_model_checkpoint",
+        lambda _p: build_model({"backbone": "small_cnn", "activation": "relu"}),
+    )
+    monkeypatch.setattr(app_mod, "load_camera_preference", lambda: None)
+
+    def _raise_camera_error(_src: Any) -> Any:
+        raise app_mod.CameraError("no camera device")
+
+    monkeypatch.setattr(app_mod, "open_camera", _raise_camera_error)
+
+    real_app_cls = app_mod.ChessVisionApp
+
+    def _spy_app(*args: Any, **kwargs: Any) -> app_mod.ChessVisionApp:
+        kwargs["auto_poll"] = False
+        inst = real_app_cls(*args, **kwargs)
+        created_apps.append(inst)
+        return inst
+
+    monkeypatch.setattr(app_mod, "ChessVisionApp", _spy_app)
+    app_mod.main(
+        [
+            "--checkpoint",
+            str(tmp_path / "model.pt"),
+            "--games-dir",
+            str(tmp_path / "games"),
+        ]
+    )
+    assert len(created_apps) == 1
+    assert created_apps[0].cap is None
+    assert "Không mở được camera" in created_apps[0].status_var.get()
