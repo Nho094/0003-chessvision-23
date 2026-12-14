@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable, Literal
 
 import chess
@@ -28,6 +29,7 @@ from .live import LivePipeline
 
 AppStatus = Literal["stable", "hand", "uncertain", "no_change", "lost"]
 LOST_WARNING_MESSAGE = "Mất đồng bộ: kiểm tra bàn, bấm Hoàn tác hoặc gõ nước đi vào khung chat"
+NOTICE_DURATION_S = 8.0
 EngineFactory = Callable[[], AbstractContextManager[Any]]
 
 
@@ -59,6 +61,7 @@ class DisplayState:
     eval_cp: int | None
     win_pct: float | None
     candidates: list[dict[str, Any]]
+    notice: str | None = None
 
 
 def _map_status(raw_status: str, hand_detected: bool = False) -> AppStatus:
@@ -104,6 +107,8 @@ class AppState:
         self._moves: list[MoveRecord] = []
         self._status: AppStatus = "no_change"
         self._warning: str | None = None
+        self._notice: str | None = None
+        self._notice_until: float = 0.0
         self._eval_cp: int | None = None
         self._win_pct: float | None = None
         self._candidates: list[dict[str, Any]] = []
@@ -139,6 +144,13 @@ class AppState:
         self._candidates = []
 
     def _snapshot_locked(self) -> DisplayState:
+        notice: str | None = None
+        if self._notice is not None:
+            if time.monotonic() < self._notice_until:
+                notice = self._notice
+            else:
+                self._notice = None
+                self._notice_until = 0.0
         return DisplayState(
             fen=self.pipeline.board.fen(),
             last_move=self._moves[-1].san if self._moves else None,
@@ -148,6 +160,7 @@ class AppState:
             eval_cp=self._eval_cp,
             win_pct=self._win_pct,
             candidates=[dict(c) for c in self._candidates],
+            notice=notice,
         )
 
     def snapshot(self) -> DisplayState:
@@ -308,6 +321,11 @@ class AppState:
 
         with self._lock:
             self._status = mapped_status
+            resync_notice = getattr(self.pipeline, "last_resync_notice", None)
+            if resync_notice:
+                self._notice = str(resync_notice)
+                self._notice_until = time.monotonic() + NOTICE_DURATION_S
+                self.pipeline.last_resync_notice = None
             if result.status == "no_calibration":
                 self._warning = "Board calibration is not set"
             elif result.status == "lost":
@@ -368,19 +386,6 @@ class AppState:
             self._schedule_suggestion_locked()
             return replace(removed) if removed is not None else None
 
-    def force_resync(self, frame: np.ndarray | None = None) -> bool:
-        """Chủ động đồng bộ lại thế cờ từ khung hình hiện tại hoặc xác suất đã lưu."""
-        res = self.pipeline.force_resync(frame)
-        if res is None:
-            return False
-        with self._lock:
-            self._sync_moves_with_pipeline_locked()
-            self._status = _map_status(self.pipeline.status)
-            self._warning = None
-            self._clear_eval_locked()
-            self._schedule_suggestion_locked()
-        return True
-
     def flip(self) -> None:
         """Lật hướng bàn cờ 180 độ."""
         self.pipeline.flip_board()
@@ -410,6 +415,8 @@ class AppState:
             self._suggestion_seq += 1
             self._moves.clear()
             self._status = "no_change"
+            self._notice = None
+            self._notice_until = 0.0
             self._clear_eval_locked()
         return saved
 

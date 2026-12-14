@@ -326,3 +326,32 @@ def test_tick_records_multi_move_san_and_handles_lost_status(tmp_path: Path) -> 
         assert d2.warning == "Mất đồng bộ: kiểm tra bàn, bấm Hoàn tác hoặc gõ nước đi vào khung chat"
     finally:
         state.close()
+
+
+def test_resync_notice_expires_after_8s_and_no_force_resync(
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    import chessvision.app_state as app_state_mod
+
+    now = [100.0]
+    monkeypatch.setattr(app_state_mod.time, "monotonic", lambda: now[0])
+
+    pipeline = _make_pipeline()
+    state = AppState(pipeline, games_dir=tmp_path / "games", enable_suggestions=False)
+    try:
+        assert not hasattr(state, "force_resync")
+        assert state.snapshot().notice is None
+
+        pipeline.last_resync_notice = "Đã tự đồng bộ: lùi 1 nước, đi Nf3"
+        d1 = state.tick(_blank_frame())
+        assert d1.notice == "Đã tự đồng bộ: lùi 1 nước, đi Nf3"
+        assert pipeline.last_resync_notice is None
+
+        now[0] = 107.5
+        assert state.snapshot().notice == "Đã tự đồng bộ: lùi 1 nước, đi Nf3"
+
+        now[0] = 108.1
+        assert state.snapshot().notice is None
+    finally:
+        state.close()

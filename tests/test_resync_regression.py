@@ -132,8 +132,8 @@ def test_bxh6_gxh6_qxh6_misrecognition_auto_resync(
         assert [m.san for m in snap.moves] == ["Bxh6", "gxh6", "Qxh6"]
         assert snap.fen == real.fen()
         assert snap.warning is None
-        assert state.pipeline.last_resync_notice is not None
-        assert state.pipeline.last_resync_notice.startswith("Đã tự đồng bộ:")
+        assert snap.notice is not None
+        assert snap.notice.startswith("Đã tự đồng bộ:")
     finally:
         state.close()
 

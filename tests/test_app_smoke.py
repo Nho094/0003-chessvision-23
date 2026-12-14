@@ -40,9 +40,15 @@ class _FakeWidget:
         self.master = master
         self.config: dict[str, Any] = dict(kwargs)
         self.bindings: dict[str, Any] = {}
+        self.packed: bool = False
+        self.pack_kwargs: dict[str, Any] = {}
 
     def pack(self, **kwargs: Any) -> None:
-        pass
+        self.packed = True
+        self.pack_kwargs = dict(kwargs)
+
+    def pack_forget(self) -> None:
+        self.packed = False
 
     def grid(self, **kwargs: Any) -> None:
         pass
@@ -720,3 +726,81 @@ def test_main_does_not_crash_when_open_camera_raises(
     assert len(created_apps) == 1
     assert created_apps[0].cap is None
     assert "Không mở được camera" in created_apps[0].status_var.get()
+
+
+def test_promo_frame_visibility_and_removed_resync_button(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """promo_frame ẩn mặc định, chỉ hiện sau nước phong cấp, ẩn sau bấm nút/nước kế/Hoàn tác; bỏ nút Đồng bộ lại."""
+    monkeypatch.setattr(app_mod, "tk", _FakeTkModule)
+    monkeypatch.setattr(app_mod, "ttk", _FakeTtkModule)
+
+    promo_fen = "7k/4P3/8/8/8/8/8/4K3 w - - 0 1"
+    model = build_model({"backbone": "small_cnn", "activation": "relu"})
+    pipeline = LivePipeline(model=model, calibration=None, start_fen=promo_fen)
+    state = AppState(
+        pipeline=pipeline,
+        games_dir=tmp_path / "games_promo_ui",
+        enable_suggestions=False,
+    )
+    gui = app_mod.ChessVisionApp(
+        root=_FakeRoot(),  # type: ignore[arg-type]
+        app_state=state,
+        cap=None,
+        calibration_path=tmp_path / "cal.json",
+        env={},
+        auto_poll=False,
+    )
+    try:
+        # Không còn nút "Đồng bộ lại" và không còn on_resync
+        assert "Đồng bộ lại" not in gui.extra_buttons
+        assert not hasattr(gui, "on_resync")
+
+        # Lúc khởi tạo promo_frame không hiện
+        assert gui.promo_frame.packed is False
+
+        # Hiện sau nước phong cấp, đặt ngay trước _status_bar
+        state.push_uci("e7e8q")
+        gui.refresh_display(state.snapshot())
+        assert gui.promo_frame.packed is True
+        assert gui.promo_frame.pack_kwargs.get("before") is gui._status_bar
+
+        # Ẩn sau khi bấm nút chọn quân phong cấp
+        gui.promo_buttons[chess.KNIGHT].config["command"]()
+        assert gui.promo_frame.packed is False
+
+        # Hoàn tác rồi phong cấp lại -> hiện lại, sau đó đi nước kế tiếp -> ẩn
+        gui.on_undo()
+        assert gui.promo_frame.packed is False
+        state.push_uci("e7e8q")
+        gui.refresh_display(state.snapshot())
+        assert gui.promo_frame.packed is True
+
+        state.push_uci("h8g7")
+        gui.refresh_display(state.snapshot())
+        assert gui.promo_frame.packed is False
+
+        # Hoàn tác nước Đen -> nước cuối lại là phong cấp -> hiện; Hoàn tác nước phong cấp -> ẩn
+        gui.on_undo()
+        assert gui.promo_frame.packed is True
+        gui.on_undo()
+        assert gui.promo_frame.packed is False
+
+        # Thanh trạng thái hiển thị notice tự đồng bộ
+        snap = state.snapshot()
+        snap_notice = DisplayState(
+            fen=snap.fen,
+            last_move=snap.last_move,
+            status=snap.status,
+            moves=snap.moves,
+            warning=snap.warning,
+            eval_cp=snap.eval_cp,
+            win_pct=snap.win_pct,
+            candidates=snap.candidates,
+            notice="Đã tự đồng bộ: lùi 1 nước, đi Nf3",
+        )
+        gui.refresh_display(snap_notice)
+        assert "Đã tự đồng bộ: lùi 1 nước, đi Nf3" in gui.status_var.get()
+    finally:
+        gui.close()

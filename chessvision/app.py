@@ -271,6 +271,8 @@ class ChessVisionApp:
         self._last_sugg_content: str | None = None
         self._last_board_render_key: tuple[Any, ...] | None = None
         self._last_eval_render_key: tuple[float, bool] | None = None
+        self._promo_visible: bool = False
+        self._promo_dismissed_ply: int | None = None
 
         self.show_suggestions_var = tk.BooleanVar(master=self.root, value=True)
         self.status_var = tk.StringVar(master=self.root, value="Trạng thái: sẵn sàng")
@@ -346,16 +348,14 @@ class ChessVisionApp:
         extra_actions = [
             ("Tự tìm góc", self.on_auto_calibrate),
             ("Học bộ cờ", self.on_open_finetune),
-            ("Đồng bộ lại", self.on_resync),
         ]
         for offset, (label, cmd) in enumerate(extra_actions, start=len(buttons)):
             btn = ttk.Button(btn_frame, text=label, command=cmd)
             btn.grid(row=offset // 4, column=offset % 4, padx=2, pady=2, sticky="ew")
             self.extra_buttons[label] = btn
 
-        # Thanh 4 nút quân phong cấp luôn hiển thị sẵn trên giao diện (vừa đặt mặc định trước khi phong, vừa đổi 1-click sau khi phong)
+        # Thanh 4 nút quân phong cấp ẩn mặc định, chỉ hiện ngay trước thanh trạng thái khi nước cuối là phong cấp
         self.promo_frame = ttk.LabelFrame(right, text="Quân phong cấp (Tự động hoặc chọn 1-click)")
-        self.promo_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
         promo_options = (
             ("♛ Hậu (mặc định)", chess.QUEEN),
             ("♞ Mã", chess.KNIGHT),
@@ -611,12 +611,28 @@ class ChessVisionApp:
             self._last_sugg_content = sugg_content
             self._set_text_widget(self.suggestions_text, sugg_content)
 
+        # Hiện/ẩn hàng nút phong cấp chỉ khi nước cuối cùng của ván là phong cấp
+        last_rec = state.moves[-1] if state.moves else None
+        last_ply = last_rec.ply if last_rec is not None else 0
+        is_promo = last_rec is not None and len(last_rec.uci) == 5
+        if self._promo_dismissed_ply is not None and last_ply != self._promo_dismissed_ply:
+            self._promo_dismissed_ply = None
+        should_show_promo = is_promo and self._promo_dismissed_ply != last_ply
+        if should_show_promo and not self._promo_visible:
+            self.promo_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6), before=self._status_bar)
+            self._promo_visible = True
+        elif not should_show_promo and self._promo_visible:
+            self.promo_frame.pack_forget()
+            self._promo_visible = False
+
         # Cập nhật thanh trạng thái
         status_parts = [f"Trạng thái: {state.status}"]
         if state.last_move:
             status_parts.append(f"Nước gần nhất: {state.last_move}")
         if self.selected_ply is not None:
             status_parts.append(f"Đang xem ply {self.selected_ply}")
+        if state.notice:
+            status_parts.append(state.notice)
         if state.warning:
             status_parts.append(f"Cảnh báo: {state.warning}")
         if self._camera_warning:
@@ -757,11 +773,15 @@ class ChessVisionApp:
             chess.BISHOP: "Tượng (B)",
         }
         self.app_state.pipeline.decoder.default_promotion = piece_type
+        snap_before = self.app_state.snapshot()
+        if snap_before.moves:
+            self._promo_dismissed_ply = snap_before.moves[-1].ply
         if self.app_state.override_promotion(piece_type):
             snap = self.app_state.snapshot()
             self.refresh_display(snap)
             self.status_var.set(f"Đã đổi quân phong cấp thành {names.get(piece_type, '')}!")
         else:
+            self.refresh_display(snap_before)
             self.status_var.set(
                 f"Đã chọn mặc định phong {names.get(piece_type, '')} cho lần tốt chạm hàng cuối tiếp theo."
             )
@@ -889,18 +909,6 @@ class ChessVisionApp:
         self.selected_ply = None
         self.app_state.undo()
         self.refresh_display(self.app_state.snapshot())
-
-    def on_resync(self) -> bool:
-        """Chủ động đồng bộ lại thế cờ từ khung camera gần nhất hoặc xác suất đã lưu."""
-        self.selected_ply = None
-        ok = self.app_state.force_resync(self.last_frame)
-        self.refresh_display(self.app_state.snapshot())
-        if ok:
-            self._lost_streak = 0
-            self.status_var.set("Đã đồng bộ lại thế cờ thành công.")
-        else:
-            self.status_var.set("Không thể đồng bộ lại thế cờ từ khung hình hiện tại.")
-        return ok
 
     def on_flip(self) -> None:
         """Lật hướng bàn cờ 180 độ."""
