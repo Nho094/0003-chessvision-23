@@ -169,3 +169,29 @@ def test_underpromotion_disambiguated_by_check_rules_and_manual_override(tmp_pat
         assert [m.uci for m in snap.moves] == ["e7e8n", "a7a6"]
     finally:
         state.close()
+
+
+def test_fast_multi_ply_and_chat_input_preserve_knight_promotion(tmp_path: Path) -> None:
+    """Đi liền 2 nước nhanh (phong Mã + Đen không đỡ chiếu hàng 8) hoặc gõ qua chat đều tự nhận Mã."""
+    start_fen = "7k/p3P3/8/8/8/8/8/4K3 w - - 0 1"
+    pipe = _make_live_with_fake_cnn(start_fen)
+    state = AppState(pipe, games_dir=tmp_path / "games", enable_suggestions=False)
+    try:
+        real_board = chess.Board(start_fen)
+        _feed_stable(state, real_board)
+
+        # Trường hợp 1: người chơi đi liền 2 nước nhanh (1. e8=N a6) trước khi camera chốt nước 1
+        real_board.push_uci("e7e8n")
+        real_board.push_uci("a7a6")
+        for _ in range(3):
+            _feed_stable(state, real_board)
+        assert [m.uci for m in state.snapshot().moves] == ["e7e8n", "a7a6"]
+
+        # Trường hợp 2: test bằng gõ chat (push_uci): gõ e7e8q -> h8h7 -> e8f6 (chữ L) tự lật sang e7e8n!
+        state.reset()
+        state.push_uci("e7e8q")
+        state.push_uci("h8h7")
+        state.push_uci("e8f6")
+        assert [m.uci for m in state.snapshot().moves] == ["e7e8n", "h8h7", "e8f6"]
+    finally:
+        state.close()

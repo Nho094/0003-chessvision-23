@@ -117,20 +117,43 @@ class MoveDecoder:
             raise ValueError(f"max_plies must be >= 1, got {max_plies}")
         log_p = self._prepare_log_probs(P)
 
-        candidates: list[tuple[float, tuple[chess.Move, ...]]] = [
-            (float(log_p[_SQUARES, board_to_states(board)].sum()), ())
-        ]
+        promo_rank = {
+            self.default_promotion: 0,
+            chess.QUEEN: 1,
+            chess.KNIGHT: 2,
+            chess.ROOK: 3,
+            chess.BISHOP: 4,
+        }
+        # Gộp các chuỗi chỉ khác nhau ở loại quân phong cấp (cho cùng trạng thái 3 lớp cuối) để không triệt tiêu margin
+        by_final_state: dict[bytes, tuple[float, tuple[int, ...], tuple[chess.Move, ...]]] = {
+            board_to_states(board).tobytes(): (
+                float(log_p[_SQUARES, board_to_states(board)].sum()),
+                (),
+                (),
+            )
+        }
+
+        def _seq_promo_priority(seq: tuple[chess.Move, ...]) -> tuple[int, ...]:
+            return tuple(promo_rank.get(m.promotion, 0) if m.promotion is not None else 0 for m in seq)
 
         def _search(prefix: tuple[chess.Move, ...], depth: int) -> None:
             for move in board.legal_moves:
-                if move.promotion is not None and move.promotion != self.default_promotion:
+                if (
+                    depth == max_plies
+                    and move.promotion is not None
+                    and move.promotion != self.default_promotion
+                ):
                     continue
                 seq = (*prefix, move)
                 board.push(move)
                 try:
-                    candidates.append(
-                        (float(log_p[_SQUARES, board_to_states(board)].sum()), seq)
-                    )
+                    st = board_to_states(board)
+                    sc = float(log_p[_SQUARES, st].sum())
+                    prio = _seq_promo_priority(seq)
+                    key = st.tobytes()
+                    prev = by_final_state.get(key)
+                    if prev is None or sc > prev[0] + 1e-9 or (abs(sc - prev[0]) <= 1e-9 and prio < prev[1]):
+                        by_final_state[key] = (sc, prio, seq)
                     if depth < max_plies:
                         _search(seq, depth + 1)
                 finally:
@@ -138,6 +161,7 @@ class MoveDecoder:
 
         _search((), 1)
 
+        candidates = [(sc, seq) for sc, _, seq in by_final_state.values()]
         candidates.sort(key=lambda item: item[0], reverse=True)
         best_score, best_seq = candidates[0]
         margin = best_score - candidates[1][0] if len(candidates) > 1 else float("inf")

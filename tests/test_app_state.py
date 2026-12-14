@@ -9,7 +9,6 @@ from typing import Any, Iterator
 import chess
 import chess.engine
 import numpy as np
-import pytest
 import torch
 from torch import nn
 

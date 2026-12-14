@@ -118,3 +118,36 @@ def test_phantom_or_taken_back_move_auto_undoes_to_match_camera(tmp_path: Path) 
         assert snap.fen == chess.STARTING_FEN
     finally:
         state.close()
+
+
+def test_missed_bg7_causing_wrong_rg8_auto_resyncs_full_castling_sequence(tmp_path: Path) -> None:
+    """Mô phỏng đúng ca thực tế: sót Bg7 + Trắng đi Ng5 + Đen O-O bị đoán nhầm Rg8 -> tự phục hồi Bg7, Ng5, O-O."""
+    # Thế cờ sau 5... g6
+    fen_after_g6 = "r1bqkb1r/pp1ppp1p/2n2np1/2p5/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 w kq - 0 6"
+    state = _make_state(tmp_path, fen_after_g6)
+    try:
+        b_base = chess.Board(fen_after_g6)
+        state.tick(_render_board_bgr(b_base))
+
+        # Giả sử Trắng đi Ng5 (f3g5) được nhận đúng, nhưng sau đó máy lỡ nhận nhầm Đen đi Rg8 (h8g8)
+        b_wrong = b_base.copy()
+        b_wrong.push_uci("f3g5")
+        b_wrong.push_uci("h8g8")
+        state.push_uci("f3g5")
+        state.push_uci("h8g8")
+        assert [m.san for m in state.snapshot().moves] == ["Ng5", "Rg8"]
+
+        # Nhưng trên bàn cờ thật ngoài đời thực ra là: 6. Ng5 Bg7 7. d3 O-O!
+        b_real = b_base.copy()
+        for uci in ("f3g5", "f8g7", "d2d3", "e8g8"):
+            b_real.push_uci(uci)
+
+        frame_real = _render_board_bgr(b_real)
+        for _ in range(3):
+            state.tick(frame_real)
+
+        snap = state.snapshot()
+        assert [m.san for m in snap.moves] == ["Ng5", "Bg7", "d3", "O-O"]
+        assert snap.fen == b_real.fen()
+    finally:
+        state.close()

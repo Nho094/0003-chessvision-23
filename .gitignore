@@ -5,6 +5,7 @@ __pycache__/
 .agents/
 build/
 games/
+repomix-output.xml
 !models/
 !assets/pieces/*.png
 

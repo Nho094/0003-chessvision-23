@@ -12,7 +12,6 @@ import pytest
 
 from tools.adapters import (
     ChessReDSample,
-    DEFAULT_CORNER_ORDER,
     fen_to_labels,
     load_chessred,
 )

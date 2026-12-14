@@ -38,7 +38,7 @@ WRONG_CLASSIFICATIONS = frozenset({"inaccuracy", "mistake", "blunder"})
 BOARD_SIZE = 480
 EVAL_BAR_WIDTH = 28
 PREVIEW_SIZE = (320, 180)
-POLL_INTERVAL_MS = 50
+POLL_INTERVAL_MS = 35
 
 
 def bgr_to_ppm_bytes(image: np.ndarray) -> bytes:
@@ -49,18 +49,25 @@ def bgr_to_ppm_bytes(image: np.ndarray) -> bytes:
     return header + rgb.tobytes()
 
 
-def _parse_legal_move(board: chess.Board, text: str) -> chess.Move | None:
-    """Phân tích chuỗi UCI hoặc SAN thành nước đi hợp lệ trên bàn cờ hiện tại."""
-    try:
-        uci_move = chess.Move.from_uci(text)
-        if uci_move in board.legal_moves:
-            return uci_move
-    except ValueError:
-        pass
-    try:
-        return board.parse_san(text)
-    except ValueError:
-        return None
+def _parse_legal_move(
+    board: chess.Board,
+    text: str,
+    alt_boards: Sequence[chess.Board] = (),
+) -> chess.Move | None:
+    """Phân tích chuỗi UCI hoặc SAN thành nước đi hợp lệ trên bàn cờ hiện tại (hoặc nhánh giả thuyết phong cấp)."""
+    boards_to_try = [board, *alt_boards]
+    for cand_board in boards_to_try:
+        try:
+            uci_move = chess.Move.from_uci(text)
+            if uci_move in cand_board.legal_moves:
+                return uci_move
+        except ValueError:
+            pass
+        try:
+            return cand_board.parse_san(text)
+        except ValueError:
+            continue
+    return None
 
 
 def build_coach(
@@ -246,7 +253,8 @@ class ChessVisionApp:
         self._finetune_dialog: FineTuneDialog | None = None
         self._last_move_entries: list[tuple[str, bool]] | None = None
         self._last_sugg_content: str | None = None
-        self._promo_bar_visible: bool = False
+        self._last_board_render_key: tuple[Any, ...] | None = None
+        self._last_eval_render_key: tuple[float, bool] | None = None
 
         self.show_suggestions_var = tk.BooleanVar(master=self.root, value=True)
         self.status_var = tk.StringVar(master=self.root, value="Trạng thái: sẵn sàng")
@@ -312,10 +320,11 @@ class ChessVisionApp:
             btn.grid(row=offset // 4, column=offset % 4, padx=2, pady=2, sticky="ew")
             self.extra_buttons[label] = btn
 
-        # Thanh chọn nhanh 4 quân phong cấp (tự động hiện khi có nước phong cấp, ẩn khi bình thường)
-        self.promo_frame = ttk.LabelFrame(right, text="Đổi quân phong cấp (1-click)")
+        # Thanh 4 nút quân phong cấp luôn hiển thị sẵn trên giao diện (vừa đặt mặc định trước khi phong, vừa đổi 1-click sau khi phong)
+        self.promo_frame = ttk.LabelFrame(right, text="Quân phong cấp (Tự động hoặc chọn 1-click)")
+        self.promo_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
         promo_options = (
-            ("♛ Hậu", chess.QUEEN),
+            ("♛ Hậu (mặc định)", chess.QUEEN),
             ("♞ Mã", chess.KNIGHT),
             ("♜ Xe", chess.ROOK),
             ("♝ Tượng", chess.BISHOP),
@@ -487,17 +496,34 @@ class ChessVisionApp:
             if top_uci:
                 arrows.append(str(top_uci))
 
-        board_img = render_board_image(
-            board,
-            last_move=last_mv,
-            flipped=self.flipped,
-            size=BOARD_SIZE,
-            wrong_moves=wrong_moves or None,
-            arrows=arrows or None,
-            piece_images=self.piece_images,
+        board_key = (
+            board.fen(),
+            last_mv.uci() if last_mv is not None else None,
+            self.flipped,
+            tuple(wrong_moves),
+            tuple(arrows),
         )
-        win_pct = 50.0 if state.win_pct is None else state.win_pct
-        eval_img = render_eval_bar(win_pct, height=BOARD_SIZE, flipped=self.flipped, width=EVAL_BAR_WIDTH)
+        if board_key != self._last_board_render_key or self._board_photo is None:
+            self._last_board_render_key = board_key
+            board_img = render_board_image(
+                board,
+                last_move=last_mv,
+                flipped=self.flipped,
+                size=BOARD_SIZE,
+                wrong_moves=wrong_moves or None,
+                arrows=arrows or None,
+                piece_images=self.piece_images,
+            )
+            self._board_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(board_img))
+            self.board_label.configure(image=self._board_photo)
+
+        win_pct = round(50.0 if state.win_pct is None else float(state.win_pct), 1)
+        eval_key = (win_pct, self.flipped)
+        if eval_key != self._last_eval_render_key or self._eval_photo is None:
+            self._last_eval_render_key = eval_key
+            eval_img = render_eval_bar(win_pct, height=BOARD_SIZE, flipped=self.flipped, width=EVAL_BAR_WIDTH)
+            self._eval_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(eval_img))
+            self.eval_label.configure(image=self._eval_photo)
 
         corners = (
             self.app_state.pipeline.calibration.corners
@@ -505,13 +531,6 @@ class ChessVisionApp:
             else None
         )
         cam_img = draw_camera_preview(self.last_frame, corners=corners, size=PREVIEW_SIZE)
-
-        self._board_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(board_img))
-        self.board_label.configure(image=self._board_photo)
-
-        self._eval_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(eval_img))
-        self.eval_label.configure(image=self._eval_photo)
-
         self._cam_photo = tk.PhotoImage(master=self.root, data=bgr_to_ppm_bytes(cam_img))
         self.camera_label.configure(image=self._cam_photo)
 
@@ -559,18 +578,6 @@ class ChessVisionApp:
             self._last_sugg_content = sugg_content
             self._set_text_widget(self.suggestions_text, sugg_content)
 
-        # Tự động hiện/ẩn thanh 4 nút chọn quân phong cấp khi vừa có nước phong cấp hoặc còn nhánh giả thuyết
-        has_recent_promo = any(len(m.uci) == 5 for m in state.moves[-2:]) or bool(
-            getattr(self.app_state.pipeline, "_alt_boards", None)
-        )
-        if has_recent_promo and not self._promo_bar_visible:
-            self._promo_bar_visible = True
-            self.promo_frame.pack(side=tk.TOP, fill=tk.X, pady=(0, 6), before=self._status_bar)
-        elif not has_recent_promo and self._promo_bar_visible:
-            self._promo_bar_visible = False
-            if hasattr(self.promo_frame, "pack_forget"):
-                self.promo_frame.pack_forget()
-
         # Cập nhật thanh trạng thái
         status_parts = [f"Trạng thái: {state.status}"]
         if state.last_move:
@@ -586,19 +593,22 @@ class ChessVisionApp:
     # --- Các callback nút bấm và sự kiện UI ---
 
     def on_select_promotion(self, piece_type: int) -> None:
-        """Đổi quân phong cấp gần nhất bằng 1 cú click chuột (Hậu / Mã / Xe / Tượng)."""
+        """Đổi quân phong cấp gần nhất bằng 1 click chuột, hoặc chọn sẵn quân mặc định cho lần phong cấp tới."""
         names = {
             chess.QUEEN: "Hậu (Q)",
             chess.KNIGHT: "Mã (N)",
             chess.ROOK: "Xe (R)",
             chess.BISHOP: "Tượng (B)",
         }
+        self.app_state.pipeline.decoder.default_promotion = piece_type
         if self.app_state.override_promotion(piece_type):
             snap = self.app_state.snapshot()
             self.refresh_display(snap)
-            self.status_var.set(f"Đã chốt quân phong cấp thành {names.get(piece_type, '')}!")
+            self.status_var.set(f"Đã đổi quân phong cấp thành {names.get(piece_type, '')}!")
         else:
-            self.status_var.set("Không thể đổi quân phong cấp ở thế cờ hiện tại.")
+            self.status_var.set(
+                f"Đã chọn mặc định phong {names.get(piece_type, '')} cho lần tốt chạm hàng cuối tiếp theo."
+            )
 
     def on_select_move(self, _event: Any = None) -> None:
         """Hiển thị thế cờ tại nước đi được người dùng bấm chọn."""
@@ -815,7 +825,8 @@ class ChessVisionApp:
             return ""
         self.chat_input_var.set("")
         state = self.app_state.snapshot()
-        move = _parse_legal_move(chess.Board(state.fen), question)
+        alt_boards = getattr(self.app_state.pipeline, "_alt_boards", ())
+        move = _parse_legal_move(chess.Board(state.fen), question, alt_boards=alt_boards)
         if move is not None:
             self.selected_ply = None
             record = self.app_state.push_uci(move.uci())
@@ -892,7 +903,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--games-dir", type=Path, default=default_games_dir())
     parser.add_argument("--pieces-dir", type=Path, default=assets_pieces_dir(), help="Thư mục chứa 12 ảnh PNG quân cờ")
     parser.add_argument("--fen", type=str, default=None, help="FEN thế cờ bắt đầu (mặc định thế xuất phát)")
-    parser.add_argument("--margin-threshold", type=float, default=2.0, help="Ngưỡng biên độ log-prob cho MoveDecoder")
+    parser.add_argument("--margin-threshold", type=float, default=1.2, help="Ngưỡng biên độ log-prob cho MoveDecoder")
     return parser.parse_args(argv)
 
 
@@ -924,6 +935,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         start_fen=args.fen,
     )
     pipeline.tracker.full_scan_on_activity = True
+    pipeline.tracker.settle_frames = 10
 
     resolved_stockfish: Path | None = args.stockfish if args.stockfish is not None else find_stockfish()
 

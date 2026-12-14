@@ -229,10 +229,11 @@ def configure_engine_options(
 
 
 def optimal_analysis_config() -> AnalysisConfig:
-    """Tạo cấu hình Stockfish tối đa sức mạnh theo phần cứng thực tế cho ứng dụng Desktop."""
+    """Tạo cấu hình Stockfish mạnh tối đa mà vẫn chừa nhân vật lý trống cho Camera & UI phản hồi tức thì."""
     cfg = load_analysis_config()
     cpu_total = max(1, os.cpu_count() or 4)
-    recommended_threads = max(1, min(28, max(2, (cpu_total * 3) // 4)))
+    # Trên Xeon 36 luồng (18 nhân thực), dùng 12 luồng vật lý cho Stockfish để chừa 6 nhân riêng cho Camera/UI
+    recommended_threads = max(1, min(12, max(2, cpu_total // 3)))
     recommended_hash = 2048 if cpu_total >= 16 else (1024 if cpu_total >= 8 else 512)
     tuned_engine = EngineConfig(
         depth=max(20, int(cfg.engine.depth or 20)),

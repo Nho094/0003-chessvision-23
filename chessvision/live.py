@@ -280,13 +280,34 @@ class LivePipeline:
         return popped
 
     def push_uci(self, uci: str) -> chess.Move:
-        """Nhập tay một nước đi UCI hợp lệ vào bàn cờ."""
-        move = chess.Move.from_uci(uci.strip())
+        """Nhập tay một nước đi UCI hợp lệ vào bàn cờ (vẫn giữ/tách 4 nhánh giả thuyết nếu liên quan phong cấp)."""
+        raw = uci.strip()
+        move = chess.Move.from_uci(raw)
         if move not in self.board.legal_moves:
-            raise ValueError(f"Illegal move for current position: {uci!r}")
-        self.board.push(move)
-        self._alt_boards.clear()
-        self.last_move = move
+            # Thử tìm trên các nhánh giả thuyết phong cấp đang sống (vd: vừa phong tạm =Q nhưng gõ nước chữ L của Mã!)
+            for alt_b in self._alt_boards:
+                if move in alt_b.legal_moves:
+                    self.board = alt_b
+                    break
+            else:
+                raise ValueError(f"Illegal move for current position: {uci!r}")
+
+        surviving_alts: list[chess.Board] = []
+        for alt_b in self._alt_boards:
+            if list(alt_b.move_stack) != list(self.board.move_stack) and move in alt_b.legal_moves:
+                surviving_alts.extend(self._expand_promotion_Step([alt_b], move))
+
+        primary_branches = self._expand_promotion_Step([self.board], move)
+        self.board = primary_branches[0]
+        self.last_move = self.board.move_stack[-1] if self.board.move_stack else move
+        seen = {tuple(self.board.move_stack)}
+        self._alt_boards = []
+        for cand_b in (*primary_branches[1:], *surviving_alts):
+            key = tuple(cand_b.move_stack)
+            if key not in seen and len(self._alt_boards) < _MAX_HYPOTHESIS_BOARDS:
+                seen.add(key)
+                self._alt_boards.append(cand_b)
+        self._mismatch_streak = 0
         self.tracker.reset()
         self.status = "ok"
         return move
@@ -410,23 +431,85 @@ class LivePipeline:
                 return seq_res
         return res
 
+    def _beam_search_from(
+        self,
+        start_board: chess.Board,
+        log_p: np.ndarray,
+        max_plies: int = 3,
+        beam_width: int = 6,
+    ) -> tuple[float, float, tuple[chess.Move, ...]]:
+        """Tìm nhanh chuỗi 0..max_plies nước khớp nhất với log_p bằng Beam Search (chạy ~2ms)."""
+        from .decoder import board_to_states as _b2s
+
+        sq_idx = np.arange(64)
+        init_st = _b2s(start_board)
+        stay_sc = float(log_p[sq_idx, init_st].sum())
+        default_promo = self.decoder.default_promotion
+        promo_rank = {
+            default_promo: 0,
+            chess.QUEEN: 1,
+            chess.KNIGHT: 2,
+            chess.ROOK: 3,
+            chess.BISHOP: 4,
+        }
+        by_state: dict[bytes, tuple[float, tuple[int, ...], tuple[chess.Move, ...]]] = {
+            init_st.tobytes(): (stay_sc, (), ())
+        }
+        beam: list[tuple[float, chess.Board, tuple[chess.Move, ...]]] = [
+            (stay_sc, start_board.copy(), ())
+        ]
+
+        for depth in range(1, max_plies + 1):
+            next_beam: list[tuple[float, chess.Board, tuple[chess.Move, ...]]] = []
+            for _, b, prefix in beam:
+                for mv in b.legal_moves:
+                    if depth == max_plies and mv.promotion is not None and mv.promotion != default_promo:
+                        continue
+                    b.push(mv)
+                    try:
+                        st = _b2s(b)
+                        sc = float(log_p[sq_idx, st].sum())
+                        seq = (*prefix, mv)
+                        prio = tuple(
+                            promo_rank.get(m.promotion, 0) if m.promotion is not None else 0
+                            for m in seq
+                        )
+                        key = st.tobytes()
+                        prev = by_state.get(key)
+                        if prev is None or sc > prev[0] + 1e-9 or (abs(sc - prev[0]) <= 1e-9 and prio < prev[1]):
+                            by_state[key] = (sc, prio, seq)
+                        if depth < max_plies:
+                            tie_bias = -1e-4 * sum(prio)
+                            next_beam.append((sc + tie_bias, b.copy(), seq))
+                    finally:
+                        b.pop()
+            if not next_beam:
+                break
+            next_beam.sort(key=lambda item: item[0], reverse=True)
+            beam = next_beam[: max(beam_width, 12)]
+
+        all_cands = [(sc, seq) for sc, _, seq in by_state.values()]
+        all_cands.sort(key=lambda item: item[0], reverse=True)
+        best_sc, best_seq = all_cands[0]
+        second_sc = all_cands[1][0] if len(all_cands) > 1 else float("-inf")
+        return best_sc, best_sc - second_sc, best_seq
+
     def _try_auto_rollback_or_amend(
         self,
         warped_bgr: np.ndarray,
         warped_rgb: np.ndarray,
         track: TrackResult,
     ) -> tuple[bool, tuple[chess.Move, ...], TrackResult]:
-        """Tự động hoàn tác hoặc đính chính nước vừa đi (vd: nhập thành Kf1 -> O-O) khi ảnh ổn định không khớp."""
+        """Tự động hoàn tác / bù nước bị sót (tới 3 ply, vd sót Bg7 rồi O-O bị nhầm Rg8) khi thả tay ra."""
         if (
-            not self.board.move_stack
-            or not track.stable
+            not track.stable
             or track.hand_detected
             or track.status == "ok"
         ):
             self._mismatch_streak = 0
             return False, (), track
 
-        from .decoder import board_to_states as _b2s
+        from .decoder import DecodeResult, board_to_states as _b2s
 
         probs = track.probs if (track.probs is not None and track.probs.shape == (64, 3)) else None
         if probs is None:
@@ -446,73 +529,78 @@ class LivePipeline:
 
         log_p = self.decoder._prepare_log_probs(probs)
         cur_stay_score = float(log_p[np.arange(64), cur_states].sum())
+        thr = float(self.decoder.margin_threshold)
+        min_gain = max(2.0, 1.5 * thr)
 
-        # Xem điểm tốt nhất nếu đi tiếp một nước hợp lệ từ self.board hiện tại
-        cur_forward = self.decoder.decode(self.board, probs)
-        best_from_cur = max(
-            cur_stay_score,
-            float(cur_forward.score) if cur_forward.status == "ok" else cur_stay_score,
-        )
+        # Thử tiến lên 1..3 ply từ bàn hiện tại (đi nhanh 3 nước) hoặc lùi 1..3 ply để sửa nước chốt nhầm/sót
+        max_back = min(3, len(self.board.move_stack))
+        best_choice: tuple[float, int, chess.Board, tuple[chess.Move, ...], float, float] | None = None
 
-        prev_board = self.board.copy()
-        prev_board.pop()
-        prev_states = _b2s(prev_board)
-        prev_stay_score = float(log_p[np.arange(64), prev_states].sum())
+        for back_steps in range(0, max_back + 1):
+            cand_base = self.board.copy()
+            for _ in range(back_steps):
+                cand_base.pop()
+            raw_sc, margin, seq = self._beam_search_from(cand_base, log_p, max_plies=3, beam_width=6)
+            if back_steps == 0 and not seq:
+                continue
+            # Kiểm tra chuỗi mới thực sự làm thay đổi lịch sử hiện tại
+            new_stack = (*cand_base.move_stack, *seq)
+            if new_stack == tuple(self.board.move_stack):
+                continue
+            if margin < thr:
+                continue
+            if raw_sc < cur_stay_score + min_gain:
+                continue
+            # Ưu tiên phương án ít phải lùi và ít nước suy diễn nhất khi điểm xác suất tương đương
+            rank_score = raw_sc - 0.15 * float(back_steps + len(seq))
+            if best_choice is None or rank_score > best_choice[0]:
+                best_choice = (rank_score, back_steps, cand_base, seq, raw_sc, margin)
 
-        # Kịch bản 1: Đính chính nước vừa đi nhầm (vd: nhập thành đặt Vua trước bị chốt Kf1, thả tay ra là O-O)
-        amend_dec = self._decode_on_board(prev_board, probs, allow_two_plies=True)
-        min_gain = max(1.5, float(self.decoder.margin_threshold))
-        if amend_dec.status == "ok" and float(amend_dec.score) >= best_from_cur + min_gain:
-            amend_seq = (
-                amend_dec.moves
-                if amend_dec.moves
-                else ((amend_dec.move,) if amend_dec.move is not None else ())
+        if best_choice is None:
+            return False, (), track
+
+        _, _, chosen_base, chosen_seq, chosen_sc, chosen_margin = best_choice
+        branches = [chosen_base]
+        for mv in chosen_seq:
+            branches = self._expand_promotion_Step(branches, mv)
+        self.board = branches[0]
+        self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+        self._alt_boards = branches[1:] if chosen_seq else []
+        self._mismatch_streak = 0
+        self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        self.tracker._last_probs = probs.copy()
+        self.tracker._settle_count = 0
+        self.tracker._pending_activity = False
+
+        if chosen_seq:
+            dec_obj = DecodeResult(
+                move=chosen_seq[-1],
+                score=chosen_sc,
+                margin=chosen_margin,
+                status="ok",
+                moves=chosen_seq,
             )
-            if amend_seq and tuple(amend_seq) != (self.board.move_stack[-1],):
-                branches = [prev_board]
-                for mv in amend_seq:
-                    branches = self._expand_promotion_Step(branches, mv)
-                self.board = branches[0]
-                self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
-                self._alt_boards = branches[1:]
-                self._mismatch_streak = 0
-                self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
-                self.tracker._last_probs = probs.copy()
-                self.tracker._settle_count = 0
-                self.tracker._pending_activity = False
-                fixed_track = TrackResult(
-                    status="ok",
-                    stable=True,
-                    hand_detected=False,
-                    changed_squares=tuple(range(64)),
-                    probs=probs.copy(),
-                    decode=amend_dec,
-                    frame_diff=track.frame_diff,
-                )
-                return True, tuple(amend_seq), fixed_track
-
-        # Kịch bản 2: Tự động hoàn tác lùi 1 nước khi ảnh thật khớp hẳn với thế cờ trước đó (nhấc quân đặt lại)
-        if prev_stay_score >= best_from_cur + max(2.0, 1.5 * float(self.decoder.margin_threshold)):
-            self.board = prev_board
-            self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
-            self._alt_boards.clear()
-            self._mismatch_streak = 0
-            self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
-            self.tracker._last_probs = probs.copy()
-            self.tracker._settle_count = 0
-            self.tracker._pending_activity = False
-            undone_track = TrackResult(
-                status="no_change",
+            new_track = TrackResult(
+                status="ok",
                 stable=True,
                 hand_detected=False,
                 changed_squares=tuple(range(64)),
                 probs=probs.copy(),
-                decode=None,
+                decode=dec_obj,
                 frame_diff=track.frame_diff,
             )
-            return True, (), undone_track
+            return True, chosen_seq, new_track
 
-        return False, (), track
+        undone_track = TrackResult(
+            status="no_change",
+            stable=True,
+            hand_detected=False,
+            changed_squares=tuple(range(64)),
+            probs=probs.copy(),
+            decode=None,
+            frame_diff=track.frame_diff,
+        )
+        return True, (), undone_track
 
     def process_frame(
         self,

@@ -201,27 +201,27 @@ class AppState:
         try:
             if self._use_persistent_suggest_engine:
                 engine = self._get_or_open_suggest_engine()
-                # Tầng 1: phản hồi nhanh Top-3 gợi ý trong ~0.5s để hiện mũi tên tức thì
-                fast_depth = min(15, self.suggestion_depth)
+                # Tầng 1: phản hồi tức thì Top-3 gợi ý trong ~0.25s để hiện mũi tên ngay
+                fast_depth = min(14, self.suggestion_depth)
                 fast_res = analyze_position(
                     engine,
                     board,
                     depth=fast_depth,
                     multipv=self.suggestion_multipv,
-                    time_limit=0.5,
+                    time_limit=0.25,
                 )
                 if not self._apply_suggestion_result(seq, fast_res):
                     return
                 if self.suggestion_depth <= fast_depth:
                     return
 
-                # Tầng 2: dồn 100% sức mạnh MultiPV=1 (27 luồng Xeon + 2GB Hash) tìm nước SỐ 1 mạnh nhất (~3640 Elo)
+                # Tầng 2: dồn MultiPV=1 (12 nhân thực Xeon + 2GB Hash) tìm nước SỐ 1 mạnh nhất trong 1.5s
                 deep_res = analyze_position(
                     engine,
                     board,
-                    depth=max(28, self.suggestion_depth),
+                    depth=max(26, self.suggestion_depth),
                     multipv=1,
-                    time_limit=2.8,
+                    time_limit=1.5,
                 )
                 deep_cands = [dict(c) for c in deep_res.get("candidates", [])]
                 if deep_cands:
@@ -347,15 +347,14 @@ class AppState:
 
     def push_uci(self, uci: str) -> MoveRecord:
         """Nhập tay một nước đi UCI hợp lệ và kích hoạt gợi ý nền."""
-        board_before = self.pipeline.board.copy()
-        move = self.pipeline.push_uci(uci)
+        self.pipeline.push_uci(uci)
         with self._lock:
-            record = self._record_move_san(board_before, move)
-            self._moves.append(record)
+            self._sync_moves_with_pipeline_locked()
             self._status = "stable"
+            self._warning = None
             self._clear_eval_locked()
             self._schedule_suggestion_locked()
-            return replace(record)
+            return replace(self._moves[-1])
 
     def undo(self) -> MoveRecord | None:
         """Hoàn tác nước đi gần nhất."""

@@ -131,13 +131,14 @@ def finetune_from_captured_boards(
     val_loader = DataLoader(val_ds, batch_size=min(128, len(val_ds)), shuffle=False)
 
     tuned_model = copy.deepcopy(base_model).to(resolved_device)
-    # Mở khóa các tham số phần phân loại và tầng đặc trưng cuối để thích nghi màu quân mới
+    # Mở khóa các tham số phần phân loại và tầng đặc trưng cuối để thích nghi màu quân & góc camera mới
     for param in tuned_model.parameters():
         param.requires_grad = True
     if getattr(tuned_model, "backbone_name", "") in {"mobilenet_v3_small", "resnet18"}:
         tuned_model.apply_freeze("first_n_blocks", 2)
 
     trainable = [p for p in tuned_model.parameters() if p.requires_grad]
+    anchor_params = [p.detach().clone() for p in trainable]
     optimizer = torch.optim.AdamW(trainable, lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
 
@@ -160,9 +161,15 @@ def finetune_from_captured_boards(
             xb = xb.to(resolved_device)
             yb = yb.to(resolved_device)
             xb = _augment_batch(xb, color_jitter=True)
+            # Biến thiên gamma/độ tối ngẫu nhiên để quân Đen ở góc tối vẫn được nhận diện chắc chắn
+            gamma = torch.empty((xb.size(0), 1, 1, 1), device=resolved_device).uniform_(0.72, 1.38)
+            xb = torch.clamp(xb, 1e-4, 1.0).pow(gamma)
             optimizer.zero_grad(set_to_none=True)
             logits = tuned_model(xb)
-            loss = criterion(logits, yb)
+            ce_loss = criterion(logits, yb)
+            # L2-SP regularization giữ trí nhớ 100k ô gốc không bị quên khi học thêm ít mẫu mới
+            l2_sp = sum((p - p0).pow(2).sum() for p, p0 in zip(trainable, anchor_params))
+            loss = ce_loss + 1e-3 * l2_sp
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             optimizer.step()
