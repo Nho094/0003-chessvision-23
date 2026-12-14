@@ -60,7 +60,7 @@ def _beam_search(
     ]
 
     for depth in range(1, max_plies + 1):
-        next_by_state: dict[bytes, tuple[float, chess.Board, tuple[chess.Move, ...]]] = {}
+        next_by_state: dict[str, tuple[float, chess.Board, tuple[chess.Move, ...]]] = {}
         for _, b, prefix in beam:
             for mv in b.legal_moves:
                 if (
@@ -89,9 +89,10 @@ def _beam_search(
                     if depth < max_plies:
                         tie_bias = -1e-4 * sum(prio)
                         rank_sc = sc + tie_bias
-                        prev_next = next_by_state.get(key)
+                        next_key = b.board_fen()
+                        prev_next = next_by_state.get(next_key)
                         if prev_next is None or rank_sc > prev_next[0]:
-                            next_by_state[key] = (rank_sc, b.copy(stack=False), seq)
+                            next_by_state[next_key] = (rank_sc, b.copy(stack=False), seq)
                 finally:
                     b.pop()
         if not next_by_state:

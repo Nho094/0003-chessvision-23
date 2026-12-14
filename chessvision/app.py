@@ -314,6 +314,7 @@ class ChessVisionApp:
         extra_actions = [
             ("Tự tìm góc", self.on_auto_calibrate),
             ("Học bộ cờ", self.on_open_finetune),
+            ("Đồng bộ lại", self.on_resync),
         ]
         for offset, (label, cmd) in enumerate(extra_actions, start=len(buttons)):
             btn = ttk.Button(btn_frame, text=label, command=cmd)
@@ -733,6 +734,18 @@ class ChessVisionApp:
         self.selected_ply = None
         self.app_state.undo()
         self.refresh_display(self.app_state.snapshot())
+
+    def on_resync(self) -> bool:
+        """Chủ động đồng bộ lại thế cờ từ khung camera gần nhất hoặc xác suất đã lưu."""
+        self.selected_ply = None
+        ok = self.app_state.force_resync(self.last_frame)
+        self.refresh_display(self.app_state.snapshot())
+        if ok:
+            self._lost_streak = 0
+            self.status_var.set("Đã đồng bộ lại thế cờ thành công.")
+        else:
+            self.status_var.set("Không thể đồng bộ lại thế cờ từ khung hình hiện tại.")
+        return ok
 
     def on_flip(self) -> None:
         """Lật hướng bàn cờ 180 độ."""

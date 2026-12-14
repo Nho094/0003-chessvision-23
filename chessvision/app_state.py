@@ -368,6 +368,19 @@ class AppState:
             self._schedule_suggestion_locked()
             return replace(removed) if removed is not None else None
 
+    def force_resync(self, frame: np.ndarray | None = None) -> bool:
+        """Chủ động đồng bộ lại thế cờ từ khung hình hiện tại hoặc xác suất đã lưu."""
+        res = self.pipeline.force_resync(frame)
+        if res is None:
+            return False
+        with self._lock:
+            self._sync_moves_with_pipeline_locked()
+            self._status = _map_status(self.pipeline.status)
+            self._warning = None
+            self._clear_eval_locked()
+            self._schedule_suggestion_locked()
+        return True
+
     def flip(self) -> None:
         """Lật hướng bàn cờ 180 độ."""
         self.pipeline.flip_board()
