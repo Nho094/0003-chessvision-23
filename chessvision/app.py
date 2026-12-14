@@ -21,10 +21,18 @@ from .analysis import optimal_analysis_config, summarize_weak_moves
 from .app_state import AppState, DisplayState, MoveRecord
 from .board_view import load_piece_images, render_board_image, render_eval_bar
 from .board_warp import BoardCalibration, DEFAULT_CORNER_ORDER, auto_detect_board, load_calibration, save_calibration
+from .camera_utils import (
+    CameraInfo,
+    camera_label,
+    list_cameras,
+    load_camera_preference,
+    normalize_source,
+    save_camera_preference,
+)
 from .chatbot import ChessCoach
 from .decoder import MoveDecoder, board_to_states
 from .gui_finetune import FineTuneDialog
-from .live import LivePipeline, _select_corners_interactive, load_model_checkpoint, open_camera, read_frame
+from .live import CameraError, LivePipeline, _select_corners_interactive, load_model_checkpoint, open_camera, read_frame
 from .paths import (
     assets_pieces_dir,
     calibration_path as default_calibration_path,
@@ -39,6 +47,7 @@ BOARD_SIZE = 480
 EVAL_BAR_WIDTH = 28
 PREVIEW_SIZE = (320, 180)
 POLL_INTERVAL_MS = 35
+CUSTOM_CAMERA_OPTION = "Nhập URL/đường dẫn…"
 
 
 def bgr_to_ppm_bytes(image: np.ndarray) -> bytes:
@@ -219,10 +228,14 @@ class ChessVisionApp:
         pieces_dir: str | Path | None = None,
         env: Mapping[str, str] | None = None,
         auto_poll: bool = True,
+        camera_source: int | str | None = None,
+        camera_warning: str | None = None,
     ) -> None:
         self.root = root
         self.app_state = app_state
         self.cap = cap
+        self.camera_source: int | str | None = camera_source
+        self._camera_warning: str | None = camera_warning
         self.calibration_path = Path(calibration_path) if calibration_path is not None else default_calibration_path()
         self.pieces_dir = Path(pieces_dir) if pieces_dir is not None else assets_pieces_dir()
         self._env = env
@@ -247,6 +260,9 @@ class ChessVisionApp:
         self._auto_poll: bool = bool(auto_poll)
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._chat_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cv-chat")
+        self._camera_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cv-camscan")
+        self._camera_scanning: bool = False
+        self._camera_options: list[tuple[str, int | str | None]] = []
         self._pending_analysis_future: Future[None] | None = None
         self._auto_calib_attempted: bool = False
         self._lost_streak: int = 0
@@ -265,6 +281,7 @@ class ChessVisionApp:
 
         if auto_poll:
             self._schedule_poll()
+            self.on_refresh_cameras()
 
     def _build_ui(self) -> None:
         self.root.title("ChessVision")
@@ -286,6 +303,21 @@ class ChessVisionApp:
 
         cam_frame = ttk.LabelFrame(left, text="Camera (4 góc)")
         cam_frame.pack(side=tk.TOP, pady=(8, 0), fill=tk.X)
+
+        cam_ctrl = ttk.Frame(cam_frame)
+        cam_ctrl.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(4, 0))
+        ttk.Label(cam_ctrl, text="Camera:").pack(side=tk.LEFT, padx=(0, 4))
+        combobox_cls = getattr(ttk, "Combobox", None)
+        if combobox_cls is not None:
+            self.camera_combo: Any | None = combobox_cls(cam_ctrl, state="readonly", width=24)
+            self.camera_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+            self.camera_combo.bind("<<ComboboxSelected>>", self.on_camera_selected)
+        else:
+            self.camera_combo = None
+        self.refresh_camera_button = ttk.Button(cam_ctrl, text="Làm mới", command=self.on_refresh_cameras)
+        self.refresh_camera_button.pack(side=tk.LEFT)
+        self._populate_camera_options(())
+
         self.camera_label = tk.Label(cam_frame, bg="#1e1e1e")
         self.camera_label.pack(padx=4, pady=4)
 
@@ -587,9 +619,132 @@ class ChessVisionApp:
             status_parts.append(f"Đang xem ply {self.selected_ply}")
         if state.warning:
             status_parts.append(f"Cảnh báo: {state.warning}")
+        if self._camera_warning:
+            status_parts.append(f"Cảnh báo camera: {self._camera_warning}")
         if self._pieces_warning:
             status_parts.append(f"Cảnh báo: {self._pieces_warning}")
         self.status_var.set(" | ".join(status_parts))
+
+    # --- Quản lý chọn camera ---
+
+    def _populate_camera_options(self, cameras: Sequence[CameraInfo]) -> None:
+        """Cập nhật danh sách camera trong Combobox và giữ mục chọn hiện tại."""
+        options: list[tuple[str, int | str | None]] = [(camera_label(info), info.index) for info in cameras]
+        known_sources = {src for _, src in options}
+        if self.camera_source is not None and self.camera_source not in known_sources:
+            suffix = " — đang dùng" if self.cap is not None else ""
+            options.insert(0, (f"{self.camera_source}{suffix}", self.camera_source))
+        options.append((CUSTOM_CAMERA_OPTION, None))
+        self._camera_options = options
+
+        if self.camera_combo is None:
+            return
+        labels = [lbl for lbl, _ in options]
+        self.camera_combo.configure(values=labels)
+        selected_idx: int | None = None
+        for idx, (_lbl, src) in enumerate(options):
+            if src is not None and src == self.camera_source:
+                selected_idx = idx
+                break
+        if selected_idx is not None and hasattr(self.camera_combo, "current"):
+            self.camera_combo.current(selected_idx)
+        elif selected_idx is not None and hasattr(self.camera_combo, "set"):
+            self.camera_combo.set(labels[selected_idx])
+        elif labels and hasattr(self.camera_combo, "set"):
+            self.camera_combo.set(labels[0] if self.camera_source is None else str(self.camera_source))
+
+    def on_refresh_cameras(self) -> None:
+        """Quét danh sách camera khả dụng ở luồng nền và cập nhật Combobox qua _ui_queue."""
+        if self._camera_scanning:
+            return
+        self._camera_scanning = True
+        skip: tuple[int, ...] = (
+            (self.camera_source,)
+            if self.cap is not None and isinstance(self.camera_source, int)
+            else ()
+        )
+
+        def _worker() -> None:
+            try:
+                found = list_cameras(skip_indices=skip)
+            except Exception:
+                found = []
+
+            def _apply() -> None:
+                self._camera_scanning = False
+                self._populate_camera_options(found)
+
+            self._ui_queue.put(_apply)
+
+        self._camera_scan_executor.submit(_worker)
+
+    def on_camera_selected(self, _event: Any = None) -> None:
+        """Xử lý khi người dùng chọn một mục trong Combobox camera."""
+        if self.camera_combo is None:
+            return
+        selected_label = self.camera_combo.get()
+        if selected_label == CUSTOM_CAMERA_OPTION:
+            raw = simpledialog.askstring(
+                "Nguồn camera",
+                "Nhập URL (http/rtsp) hoặc đường dẫn video:",
+                parent=self.root,
+            )
+            if not raw:
+                self._populate_camera_options(())
+                return
+            self.switch_camera(raw)
+            return
+
+        for label, src in self._camera_options:
+            if label == selected_label and src is not None:
+                if src == self.camera_source and self.cap is not None:
+                    return
+                self.switch_camera(src)
+                return
+
+    def switch_camera(self, source: int | str) -> bool:
+        """Đổi sang nguồn camera mới; chỉ đóng camera cũ nếu mở mới thành công."""
+        try:
+            normalized = normalize_source(source)
+        except ValueError as exc:
+            self._camera_warning = str(exc)
+            self.status_var.set(f"Cảnh báo camera: {exc}")
+            return False
+
+        try:
+            new_cap, _ = open_camera(normalized)
+        except (CameraError, Exception) as exc:
+            self._camera_warning = f"Không mở được camera {normalized}: {exc}"
+            self.status_var.set(f"Cảnh báo camera: {self._camera_warning}")
+            return False
+
+        old_cap = self.cap
+        self.cap = new_cap
+        self.camera_source = normalized
+        self._camera_warning = None
+        self.last_frame = None
+        if old_cap is not None and old_cap is not new_cap:
+            try:
+                old_cap.release()
+            except Exception:
+                pass
+
+        # Đặt lại hiệu chuẩn trong bộ nhớ để tự tìm 4 góc cho camera mới (không ghi đè calibration.json)
+        self.app_state.pipeline.tracker.reset()
+        self.app_state.pipeline.calibration = None
+        self.app_state.pipeline.status = "no_calibration"
+        self._auto_calib_attempted = False
+        self._lost_streak = 0
+
+        try:
+            save_camera_preference(normalized)
+        except Exception:
+            pass
+
+        self._populate_camera_options(())
+        self.refresh_display(self.app_state.snapshot())
+        self.status_var.set(f"Đã chuyển sang camera: {normalized}")
+        return True
 
     # --- Các callback nút bấm và sự kiện UI ---
 
@@ -893,6 +1048,7 @@ class ChessVisionApp:
                 pass
             self._after_id = None
         self._chat_executor.shutdown(wait=False, cancel_futures=True)
+        self._camera_scan_executor.shutdown(wait=False, cancel_futures=True)
         if self.cap is not None:
             try:
                 self.cap.release()
@@ -910,7 +1066,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Đường dẫn file model.pt (mặc định tự chọn models/custom_board.pt -> models/model.pt -> runs/*)",
     )
-    parser.add_argument("--camera", default="0", help="Chỉ số camera thật (0, 1, ...)")
+    parser.add_argument("--camera", default=None, help="Chỉ số camera thật (0, 1, ...) hoặc URL/đường dẫn video")
+    parser.add_argument(
+        "--list-cameras",
+        action="store_true",
+        help="Liệt kê các camera khả dụng rồi thoát",
+    )
     parser.add_argument("--calibration", type=Path, default=default_calibration_path())
     parser.add_argument("--stockfish", type=Path, default=None)
     parser.add_argument("--games-dir", type=Path, default=default_games_dir())
@@ -933,6 +1094,15 @@ def resolve_default_checkpoint(explicit: Path | None) -> Path:
 def main(argv: Sequence[str] | None = None) -> None:
     """Điểm vào CLI cho ứng dụng Tkinter ChessVision."""
     args = parse_args(argv)
+    if args.list_cameras:
+        cameras = list_cameras()
+        if not cameras:
+            print("Không tìm thấy camera khả dụng nào.")
+        else:
+            for info in cameras:
+                print(camera_label(info))
+        return
+
     ckpt_path = resolve_default_checkpoint(args.checkpoint)
     infer_device = "cuda" if torch.cuda.is_available() else "cpu"
     model = load_model_checkpoint(ckpt_path)
@@ -964,8 +1134,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         suggestion_depth=24,
         enable_suggestions=has_sf,
     )
-    cam_source: int | str = int(args.camera) if str(args.camera).isdigit() else str(args.camera)
-    cap, _ = open_camera(cam_source)
+    raw_source: int | str | None = args.camera
+    if raw_source is None:
+        raw_source = load_camera_preference()
+    if raw_source is None:
+        raw_source = 0
+    try:
+        cam_source: int | str = normalize_source(raw_source)
+    except ValueError:
+        cam_source = 0
+
+    cap: Any | None = None
+    camera_warning: str | None = None
+    try:
+        cap, _ = open_camera(cam_source)
+    except CameraError as exc:
+        cap = None
+        camera_warning = f"Không mở được camera {cam_source}: {exc}. Hãy chọn camera khác."
 
     root = tk.Tk()
     app = ChessVisionApp(
@@ -975,6 +1160,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         calibration_path=args.calibration,
         pieces_dir=args.pieces_dir,
         env=app_env,
+        camera_source=cam_source,
+        camera_warning=camera_warning,
     )
     sf_label = str(resolved_stockfish or os.environ.get("STOCKFISH_PATH") or "chưa cài")
     eng_info = f"{sf_cfg.engine.threads} luồng, {sf_cfg.engine.hash_mb}MB Hash, depth 24"
