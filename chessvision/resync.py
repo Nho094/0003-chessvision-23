@@ -39,6 +39,25 @@ def _board_bitboards(board: chess.Board) -> tuple[int, int]:
     return int(board.occupied_co[chess.WHITE]), int(board.occupied_co[chess.BLACK])
 
 
+def _full_position_key(
+    board: chess.Board,
+) -> tuple[int, int, int, int, int, int, int, int, bool, int, int | None]:
+    """Khóa thế cờ đầy đủ: từng loại quân, màu, lượt đi, quyền nhập thành, ô en passant."""
+    return (
+        int(board.pawns),
+        int(board.knights),
+        int(board.bishops),
+        int(board.rooks),
+        int(board.queens),
+        int(board.kings),
+        int(board.occupied_co[chess.WHITE]),
+        int(board.occupied_co[chess.BLACK]),
+        board.turn,
+        int(board.castling_rights),
+        board.ep_square,
+    )
+
+
 def _states_to_bitboards(states: np.ndarray) -> tuple[int, int]:
     """Chuyển mảng 64 ô (0/1/2) sang cặp bitboard (white_bb, black_bb)."""
     w_bytes = np.packbits((states == 1).astype(np.uint8), bitorder="little").tobytes()
@@ -60,11 +79,12 @@ def resync_search(
     board: chess.Board,
     probs: np.ndarray,
     *,
-    max_back: int = 8,
-    max_forward: int = 4,
+    max_back: int = 2,
+    max_forward: int = 2,
     beam_width: int = 24,
-    margin_threshold: float = 1.0,
-    time_budget_s: float = 0.25,
+    margin_threshold: float = 2.0,
+    min_gain: float = 6.0,
+    time_budget_s: float = 0.15,
 ) -> ResyncResult | None:
     """Tìm phương án lùi tối đa max_back ply và tiến 0..max_forward ply khớp nhất với probs."""
     if max_back < 0:
@@ -75,6 +95,8 @@ def resync_search(
         raise ValueError(f"beam_width must be >= 1, got {beam_width}")
     if margin_threshold < 0.0:
         raise ValueError(f"margin_threshold must be >= 0, got {margin_threshold}")
+    if min_gain < 0.0:
+        raise ValueError(f"min_gain must be >= 0, got {min_gain}")
     if time_budget_s <= 0.0:
         raise ValueError(f"time_budget_s must be > 0, got {time_budget_s}")
 
@@ -93,26 +115,27 @@ def resync_search(
         score_cache[state_key] = sc
         return sc
 
-    cur_key = _board_bitboards(board)
-    cur_score = _score_state(cur_key)
+    cur_pos_key = _full_position_key(board)
+    cur_score = _score_state(_board_bitboards(board))
 
-    # Gộp ứng viên theo trạng thái 64 ô: (raw_score, rank_score, back_steps, moves)
-    by_state: dict[tuple[int, int], tuple[float, float, int, tuple[chess.Move, ...]]] = {
-        cur_key: (cur_score, cur_score, 0, ())
-    }
+    # Gộp ứng viên theo thế cờ đầy đủ: (raw_score, rank_score, back_steps, moves)
+    by_pos: dict[
+        tuple[int, int, int, int, int, int, int, int, bool, int, int | None],
+        tuple[float, float, int, tuple[chess.Move, ...]],
+    ] = {cur_pos_key: (cur_score, cur_score, 0, ())}
 
     def _record(
-        state_key: tuple[int, int],
+        pos_key: tuple[int, int, int, int, int, int, int, int, bool, int, int | None],
         raw_score: float,
         back_steps: int,
         moves: tuple[chess.Move, ...],
     ) -> None:
         rank_score = raw_score - _STEP_PENALTY * float(back_steps + len(moves))
-        prev = by_state.get(state_key)
+        prev = by_pos.get(pos_key)
         if prev is None or rank_score > prev[1] + 1e-12 or (
             abs(rank_score - prev[1]) <= 1e-12 and back_steps < prev[2]
         ):
-            by_state[state_key] = (raw_score, rank_score, back_steps, moves)
+            by_pos[pos_key] = (raw_score, rank_score, back_steps, moves)
 
     effective_max_back = min(max_back, len(board.move_stack))
     deadline = time.perf_counter() + time_budget_s
@@ -124,14 +147,14 @@ def resync_search(
         if time.perf_counter() >= deadline:
             break
 
-        base_key = _board_bitboards(base_board)
-        base_score = _score_state(base_key)
-        _record(base_key, base_score, back_steps, ())
+        base_bb = _board_bitboards(base_board)
+        base_score = _score_state(base_bb)
+        _record(_full_position_key(base_board), base_score, back_steps, ())
 
         if max_forward == 0:
             continue
 
-        base_mismatch = ((base_key[0] ^ obs_w_bb) | (base_key[1] ^ obs_b_bb)).bit_count()
+        base_mismatch = ((base_bb[0] ^ obs_w_bb) | (base_bb[1] ^ obs_b_bb)).bit_count()
         if base_mismatch > 4 * max_forward:
             continue
 
@@ -144,7 +167,10 @@ def resync_search(
                 break
             remaining = max_forward - depth
             max_allowed_mismatch = 4 * remaining
-            next_by_pos: dict[tuple[int, int, bool], tuple[float, chess.Board, tuple[chess.Move, ...]]] = {}
+            next_by_pos: dict[
+                tuple[int, int, int, int, int, int, int, int, bool, int, int | None],
+                tuple[float, chess.Board, tuple[chess.Move, ...]],
+            ] = {}
 
             for _, b, prefix in beam:
                 if time.perf_counter() >= deadline:
@@ -157,10 +183,10 @@ def resync_search(
                         st_key = _board_bitboards(b)
                         mismatch = ((st_key[0] ^ obs_w_bb) | (st_key[1] ^ obs_b_bb)).bit_count()
                         sc = _score_state(st_key)
+                        pos_key = _full_position_key(b)
                         seq = (*prefix, mv)
-                        _record(st_key, sc, back_steps, seq)
+                        _record(pos_key, sc, back_steps, seq)
                         if remaining > 0 and mismatch <= max_allowed_mismatch:
-                            pos_key = (st_key[0], st_key[1], b.turn)
                             prev_next = next_by_pos.get(pos_key)
                             if prev_next is None or sc > prev_next[0]:
                                 next_by_pos[pos_key] = (sc, b.copy(stack=False), seq)
@@ -172,22 +198,21 @@ def resync_search(
             next_beam = sorted(next_by_pos.values(), key=lambda item: item[0], reverse=True)
             beam = next_beam[:beam_width]
 
-    # Xếp hạng các trạng thái 64 ô khác nhau theo điểm có phạt bước để phá hòa
-    ranked = sorted(by_state.items(), key=lambda item: item[1][1], reverse=True)
-    best_key, (best_score, _, best_back, best_moves) = ranked[0]
+    # Xếp hạng theo điểm có phạt bước để phá hòa; margin tính bằng điểm thô
+    ranked = sorted(by_pos.items(), key=lambda item: item[1][1], reverse=True)
+    best_pos_key, (best_score, _, best_back, best_moves) = ranked[0]
 
-    if best_key == cur_key:
+    if best_pos_key == cur_pos_key:
         return None
     if best_back == 0 and not best_moves:
         return None
 
     second_score = (
-        max(val[0] for key, val in by_state.items() if key != best_key)
-        if len(by_state) > 1
+        max(val[0] for key, val in by_pos.items() if key != best_pos_key)
+        if len(by_pos) > 1
         else float("-inf")
     )
     margin = best_score - second_score
-    min_gain = max(2.0, 1.5 * margin_threshold)
     if (best_score - cur_score) < min_gain or margin < margin_threshold:
         return None
 

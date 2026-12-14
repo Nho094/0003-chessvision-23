@@ -56,11 +56,12 @@ def test_resync_contract_fields_and_defaults() -> None:
         sample.back_steps = 2  # type: ignore[misc]
 
     sig = inspect.signature(resync_search)
-    assert sig.parameters["max_back"].default == 8
-    assert sig.parameters["max_forward"].default == 4
+    assert sig.parameters["max_back"].default == 2
+    assert sig.parameters["max_forward"].default == 2
     assert sig.parameters["beam_width"].default == 24
-    assert sig.parameters["margin_threshold"].default == 1.0
-    assert sig.parameters["time_budget_s"].default == 0.25
+    assert sig.parameters["margin_threshold"].default == 2.0
+    assert sig.parameters["min_gain"].default == 6.0
+    assert sig.parameters["time_budget_s"].default == 0.15
 
 
 def test_bitboard_states_match_board_to_states() -> None:
@@ -78,74 +79,135 @@ def test_bitboard_states_match_board_to_states() -> None:
         assert np.array_equal(states, expected)
 
 
-def test_resync_recovers_history_drifted_by_five_to_six_plies() -> None:
-    """Khôi phục đúng khi lịch sử bị nhận sai 5-6 ply."""
+def test_resync_recovers_one_and_two_ply_drift() -> None:
+    """Lệch 1 và 2 ply được phục hồi đúng, không sửa board đầu vào."""
     base = chess.Board()
     for uci in ("e2e4", "e7e5", "g1f3", "b8c6"):
         base.push_uci(uci)
 
-    # Máy nhận sai liên tiếp 6 ply từ thế cờ gốc
-    drifted = base.copy()
-    for uci in ("f1b5", "a7a6", "b5a4", "b7b5", "a4b3", "g8f6"):
-        drifted.push_uci(uci)
-    stack_before = list(drifted.move_stack)
+    # Lệch 1 ply: nhận nhầm f1b5 thay vì f1c4
+    drifted_1 = base.copy()
+    drifted_1.push_uci("f1b5")
+    stack_1 = list(drifted_1.move_stack)
+    real_1 = base.copy()
+    real_1.push_uci("f1c4")
 
-    # Bàn thật thực tế đi nhánh khác (2 ply từ base)
-    real = base.copy()
+    res_1 = resync_search(drifted_1, _probs_from_board(real_1))
+    assert isinstance(res_1, ResyncResult)
+    assert res_1.back_steps == 1
+    assert [m.uci() for m in res_1.moves] == ["f1c4"]
+    assert res_1.margin >= 2.0
+    assert _apply_resync(drifted_1, res_1).fen() == real_1.fen()
+    assert list(drifted_1.move_stack) == stack_1
+
+    # Lệch 2 ply: nhận nhầm d2d3 h7h6 thay vì f1c4 f8c5
+    drifted_2 = base.copy()
+    for uci in ("d2d3", "h7h6"):
+        drifted_2.push_uci(uci)
+    stack_2 = list(drifted_2.move_stack)
+    real_2 = base.copy()
     for uci in ("f1c4", "f8c5"):
-        real.push_uci(uci)
+        real_2.push_uci(uci)
 
-    res = resync_search(drifted, _probs_from_board(real), max_forward=2)
+    res_2 = resync_search(drifted_2, _probs_from_board(real_2))
+    assert isinstance(res_2, ResyncResult)
+    assert res_2.back_steps == 2
+    assert [m.uci() for m in res_2.moves] == ["f1c4", "f8c5"]
+    assert res_2.margin >= 2.0
+    assert _apply_resync(drifted_2, res_2).fen() == real_2.fen()
+    assert list(drifted_2.move_stack) == stack_2
 
-    assert isinstance(res, ResyncResult)
-    assert 5 <= res.back_steps <= 6
-    assert res.margin >= 1.0
-    recovered = _apply_resync(drifted, res)
-    assert np.array_equal(board_to_states(recovered), board_to_states(real))
-    assert list(drifted.move_stack) == stack_before
+
+def test_resync_returns_none_when_drift_exceeds_limits() -> None:
+    """Lệch quá 2 ply lùi hoặc quá 2 ply tiến thì trả None và lịch sử không đổi."""
+    base = chess.Board()
+    for uci in ("e2e4", "e7e5", "g1f3", "b8c6"):
+        base.push_uci(uci)
+
+    # Lệch 5 ply lùi
+    drifted_back = base.copy()
+    for uci in ("f1b5", "a7a6", "b5a4", "b7b5", "a4b3"):
+        drifted_back.push_uci(uci)
+    stack_back = list(drifted_back.move_stack)
+    real_back = base.copy()
+    for uci in ("f1c4", "f8c5"):
+        real_back.push_uci(uci)
+
+    assert resync_search(drifted_back, _probs_from_board(real_back)) is None
+    assert list(drifted_back.move_stack) == stack_back
+
+    # Lệch 3 ply tiến (Bxh6 gxh6 Qxh6)
+    mid = chess.Board("r1bq1rk1/pp2ppp1/2np3p/8/4P3/2N1BN2/PPPQ1PPP/R3KB1R w KQ - 0 1")
+    stack_fwd = list(mid.move_stack)
+    real_fwd = mid.copy()
+    for san in ("Bxh6", "gxh6", "Qxh6"):
+        real_fwd.push_san(san)
+
+    assert resync_search(mid, _probs_from_board(real_fwd)) is None
+    assert list(mid.move_stack) == stack_fwd
 
 
-def test_resync_recovers_consecutive_captures_bxh6_gxh6_qxh6() -> None:
-    """Phục hồi chuỗi ăn quân liên tiếp Bxh6 gxh6 Qxh6 từ thế có Be3 + Qd2 và tốt đen g7, h6."""
-    board = chess.Board("r1bq1rk1/pp2ppp1/2np3p/8/4P3/2N1BN2/PPPQ1PPP/R3KB1R w KQ - 0 1")
-    assert board.is_valid()
-    assert board.piece_at(chess.E3) == chess.Piece(chess.BISHOP, chess.WHITE)
-    assert board.piece_at(chess.D2) == chess.Piece(chess.QUEEN, chess.WHITE)
-    assert board.piece_at(chess.G7) == chess.Piece(chess.PAWN, chess.BLACK)
-    assert board.piece_at(chess.H6) == chess.Piece(chess.PAWN, chess.BLACK)
+def test_resync_recovers_missed_castling_one_ply() -> None:
+    """Nhập thành bị sót 1 nước được phục hồi đúng."""
+    board = chess.Board()
+    for uci in ("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"):
+        board.push_uci(uci)
     fen_before = board.fen()
 
     real = board.copy()
-    for san in ("Bxh6", "gxh6", "Qxh6"):
-        real.push_san(san)
+    real.push_san("O-O")
 
     res = resync_search(board, _probs_from_board(real))
 
     assert isinstance(res, ResyncResult)
     assert res.back_steps == 0
-    assert [m.uci() for m in res.moves] == ["e3h6", "g7h6", "d2h6"]
-    assert res.margin >= 1.0
-    recovered = _apply_resync(board, res)
-    assert recovered.fen() == real.fen()
+    assert [m.uci() for m in res.moves] == ["e1g1"]
+    assert res.margin >= 2.0
+    assert _apply_resync(board, res).fen() == real.fen()
     assert board.fen() == fen_before
 
 
-def test_resync_recovers_wrong_move_before_bxh6_gxh6_qxh6() -> None:
-    """Lùi 1 nước chốt nhầm rồi phục hồi đúng chuỗi Bxh6 gxh6 Qxh6."""
-    base = chess.Board("r1bq1rk1/pp2ppp1/2np3p/8/4P3/2N1BN2/PPPQ1PPP/R3KB1R w KQ - 0 1")
-    drifted = base.copy()
-    drifted.push_san("Bg5")
+def test_resync_returns_none_on_piece_type_ambiguity() -> None:
+    """Hai chuỗi 1-2 nước cho cùng bản đồ màu nhưng khác thế cờ đầy đủ -> trả None."""
+    # Thế giữa ván có lịch sử 2 nước để vét cạn các phương án lùi 0..2, tiến 0..2
+    mid = chess.Board()
+    for uci in ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"):
+        mid.push_uci(uci)
 
-    real = base.copy()
-    for san in ("Bxh6", "gxh6", "Qxh6"):
-        real.push_san(san)
+    # Vét cạn các chuỗi 1-2 nước hợp lệ trong phạm vi lùi 0..2, tiến 0..2
+    by_color_map: dict[tuple[int, int], tuple[str, chess.Board]] = {}
+    ambiguous_board: chess.Board | None = None
 
-    res = resync_search(drifted, _probs_from_board(real))
+    base = mid.copy()
+    for back in range(3):
+        if back > 0:
+            base.pop()
+        for mv1 in base.legal_moves:
+            if mv1.promotion is not None and mv1.promotion != chess.QUEEN:
+                continue
+            b1 = base.copy(stack=False)
+            b1.push(mv1)
+            for mv2 in b1.legal_moves:
+                if mv2.promotion is not None and mv2.promotion != chess.QUEEN:
+                    continue
+                b2 = b1.copy(stack=False)
+                b2.push(mv2)
+                bb = _board_bitboards(b2)
+                epd = b2.epd()
+                prev = by_color_map.get(bb)
+                if prev is None:
+                    by_color_map[bb] = (epd, b2)
+                elif prev[0] != epd:
+                    ambiguous_board = b2
+                    break
+            if ambiguous_board is not None:
+                break
+        if ambiguous_board is not None:
+            break
 
-    assert res is not None
-    assert res.back_steps == 1
-    assert [m.uci() for m in res.moves] == ["e3h6", "g7h6", "d2h6"]
-    assert _apply_resync(drifted, res).fen() == real.fen()
+    assert ambiguous_board is not None, "Không tìm được cặp chuỗi mơ hồ"
+    res = resync_search(mid, _probs_from_board(ambiguous_board))
+    assert res is None
 
 
 def test_resync_returns_none_when_board_already_matches() -> None:
@@ -175,8 +237,8 @@ def test_resync_returns_none_on_near_uniform_probabilities() -> None:
     assert list(board.move_stack) == stack_before
 
 
-def test_resync_midgame_cpu_runtime_under_300ms() -> None:
-    """Thời gian chạy trung cuộc trên CPU phải dưới 300 ms."""
+def test_resync_midgame_cpu_runtime_under_150ms() -> None:
+    """Thời gian chạy trung cuộc trên CPU phải dưới 150 ms."""
     board = chess.Board()
     for uci in (
         "e2e4",
@@ -206,7 +268,7 @@ def test_resync_midgame_cpu_runtime_under_300ms() -> None:
     res = resync_search(board, probs)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert elapsed_ms < 300.0, f"resync_search took {elapsed_ms:.1f} ms (>= 300 ms)"
+    assert elapsed_ms < 150.0, f"resync_search took {elapsed_ms:.1f} ms (>= 150 ms)"
     assert res is not None
 
 
@@ -255,5 +317,7 @@ def test_resync_validates_inputs() -> None:
         resync_search(board, valid_p, beam_width=0)
     with pytest.raises(ValueError):
         resync_search(board, valid_p, margin_threshold=-0.1)
+    with pytest.raises(ValueError):
+        resync_search(board, valid_p, min_gain=-0.1)
     with pytest.raises(ValueError):
         resync_search(board, valid_p, time_budget_s=0.0)
