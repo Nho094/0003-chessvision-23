@@ -21,8 +21,9 @@ import torch
 import yaml
 
 from .board_warp import BoardCalibration, DEFAULT_CORNER_ORDER, load_calibration, save_calibration
-from .decoder import MoveDecoder
+from .decoder import DecodeResult, MoveDecoder, board_to_states
 from .model import ModelConfig, SquareNet, build_model
+from .resync import ResyncResult, resync_search
 from .squares import slice_squares
 from .tracker import ClassifyFn, FrameTracker, TrackResult
 
@@ -431,68 +432,74 @@ class LivePipeline:
                 return seq_res
         return res
 
-    def _beam_search_from(
+    def _apply_resync_result(
         self,
-        start_board: chess.Board,
-        log_p: np.ndarray,
+        res: ResyncResult,
+        probs: np.ndarray,
+        warped_rgb: np.ndarray | None = None,
+    ) -> None:
+        """Áp dụng kết quả ResyncResult vào bàn cờ hiện tại và đồng bộ lại tracker."""
+        cand_base = self.board.copy()
+        for _ in range(res.back_steps):
+            cand_base.pop()
+
+        branches = [cand_base]
+        for mv in res.moves:
+            branches = self._expand_promotion_Step(branches, mv)
+
+        self.board = branches[0]
+        self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+        self._alt_boards = branches[1:] if res.moves else []
+        self._mismatch_streak = 0
+        if warped_rgb is not None:
+            self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        self.tracker._last_probs = probs.copy()
+        self.tracker._settle_count = 0
+        self.tracker._pending_activity = False
+
+    def force_resync(
+        self,
+        frame_bgr: np.ndarray | None = None,
+        *,
+        max_back: int = 3,
         max_plies: int = 3,
-        beam_width: int = 6,
-    ) -> tuple[float, float, tuple[chess.Move, ...]]:
-        """Tìm nhanh chuỗi 0..max_plies nước khớp nhất với log_p bằng Beam Search (chạy ~2ms)."""
-        from .decoder import board_to_states as _b2s
+        beam_width: int = 16,
+        margin_threshold: float | None = None,
+        min_gain: float | None = None,
+    ) -> ResyncResult | None:
+        """Chủ động đồng bộ lại thế cờ từ khung hình hiện tại hoặc xác suất mới nhất."""
+        warped_rgb: np.ndarray | None = None
+        if frame_bgr is not None:
+            if self.calibration is None:
+                return None
+            warped_bgr = self.calibration.warp(frame_bgr)
+            warped_rgb = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2RGB)
+            probs = self.classify_all_squares(warped_bgr)
+        else:
+            probs = self.tracker.last_probs
+            if probs is None or probs.shape != (64, 3):
+                return None
 
-        sq_idx = np.arange(64)
-        init_st = _b2s(start_board)
-        stay_sc = float(log_p[sq_idx, init_st].sum())
-        default_promo = self.decoder.default_promotion
-        promo_rank = {
-            default_promo: 0,
-            chess.QUEEN: 1,
-            chess.KNIGHT: 2,
-            chess.ROOK: 3,
-            chess.BISHOP: 4,
-        }
-        by_state: dict[bytes, tuple[float, tuple[int, ...], tuple[chess.Move, ...]]] = {
-            init_st.tobytes(): (stay_sc, (), ())
-        }
-        beam: list[tuple[float, chess.Board, tuple[chess.Move, ...]]] = [
-            (stay_sc, start_board.copy(), ())
-        ]
+        thr = float(self.decoder.margin_threshold) if margin_threshold is None else float(margin_threshold)
+        gain = max(2.0, 1.5 * thr) if min_gain is None else float(min_gain)
+        res = resync_search(
+            self.board,
+            probs,
+            max_back=max_back,
+            max_plies=max_plies,
+            beam_width=beam_width,
+            margin_threshold=thr,
+            min_gain=gain,
+            step_penalty=0.15,
+            default_promotion=self.decoder.default_promotion,
+            eps=self.decoder.eps,
+        )
+        if res is None:
+            return None
 
-        for depth in range(1, max_plies + 1):
-            next_beam: list[tuple[float, chess.Board, tuple[chess.Move, ...]]] = []
-            for _, b, prefix in beam:
-                for mv in b.legal_moves:
-                    if depth == max_plies and mv.promotion is not None and mv.promotion != default_promo:
-                        continue
-                    b.push(mv)
-                    try:
-                        st = _b2s(b)
-                        sc = float(log_p[sq_idx, st].sum())
-                        seq = (*prefix, mv)
-                        prio = tuple(
-                            promo_rank.get(m.promotion, 0) if m.promotion is not None else 0
-                            for m in seq
-                        )
-                        key = st.tobytes()
-                        prev = by_state.get(key)
-                        if prev is None or sc > prev[0] + 1e-9 or (abs(sc - prev[0]) <= 1e-9 and prio < prev[1]):
-                            by_state[key] = (sc, prio, seq)
-                        if depth < max_plies:
-                            tie_bias = -1e-4 * sum(prio)
-                            next_beam.append((sc + tie_bias, b.copy(), seq))
-                    finally:
-                        b.pop()
-            if not next_beam:
-                break
-            next_beam.sort(key=lambda item: item[0], reverse=True)
-            beam = next_beam[: max(beam_width, 12)]
-
-        all_cands = [(sc, seq) for sc, _, seq in by_state.values()]
-        all_cands.sort(key=lambda item: item[0], reverse=True)
-        best_sc, best_seq = all_cands[0]
-        second_sc = all_cands[1][0] if len(all_cands) > 1 else float("-inf")
-        return best_sc, best_sc - second_sc, best_seq
+        self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
+        self.status = "ok" if res.moves else "no_change"
+        return res
 
     def _try_auto_rollback_or_amend(
         self,
@@ -509,13 +516,11 @@ class LivePipeline:
             self._mismatch_streak = 0
             return False, (), track
 
-        from .decoder import DecodeResult, board_to_states as _b2s
-
         probs = track.probs if (track.probs is not None and track.probs.shape == (64, 3)) else None
         if probs is None:
             probs = self.classify_all_squares(warped_bgr)
 
-        cur_states = _b2s(self.board)
+        cur_states = board_to_states(self.board)
         pred_states = probs.argmax(axis=1)
         mismatched_cells = int((pred_states != cur_states).sum())
         if mismatched_cells == 0:
@@ -527,58 +532,32 @@ class LivePipeline:
         if self._mismatch_streak < 2:
             return False, (), track
 
-        log_p = self.decoder._prepare_log_probs(probs)
-        cur_stay_score = float(log_p[np.arange(64), cur_states].sum())
         thr = float(self.decoder.margin_threshold)
         min_gain = max(2.0, 1.5 * thr)
-
-        # Thử tiến lên 1..3 ply từ bàn hiện tại (đi nhanh 3 nước) hoặc lùi 1..3 ply để sửa nước chốt nhầm/sót
-        max_back = min(3, len(self.board.move_stack))
-        best_choice: tuple[float, int, chess.Board, tuple[chess.Move, ...], float, float] | None = None
-
-        for back_steps in range(0, max_back + 1):
-            cand_base = self.board.copy()
-            for _ in range(back_steps):
-                cand_base.pop()
-            raw_sc, margin, seq = self._beam_search_from(cand_base, log_p, max_plies=3, beam_width=6)
-            if back_steps == 0 and not seq:
-                continue
-            # Kiểm tra chuỗi mới thực sự làm thay đổi lịch sử hiện tại
-            new_stack = (*cand_base.move_stack, *seq)
-            if new_stack == tuple(self.board.move_stack):
-                continue
-            if margin < thr:
-                continue
-            if raw_sc < cur_stay_score + min_gain:
-                continue
-            # Ưu tiên phương án ít phải lùi và ít nước suy diễn nhất khi điểm xác suất tương đương
-            rank_score = raw_sc - 0.15 * float(back_steps + len(seq))
-            if best_choice is None or rank_score > best_choice[0]:
-                best_choice = (rank_score, back_steps, cand_base, seq, raw_sc, margin)
-
-        if best_choice is None:
+        res = resync_search(
+            self.board,
+            probs,
+            max_back=3,
+            max_plies=3,
+            beam_width=16,
+            margin_threshold=thr,
+            min_gain=min_gain,
+            step_penalty=0.15,
+            default_promotion=self.decoder.default_promotion,
+            eps=self.decoder.eps,
+        )
+        if res is None:
             return False, (), track
 
-        _, _, chosen_base, chosen_seq, chosen_sc, chosen_margin = best_choice
-        branches = [chosen_base]
-        for mv in chosen_seq:
-            branches = self._expand_promotion_Step(branches, mv)
-        self.board = branches[0]
-        self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
-        self._alt_boards = branches[1:] if chosen_seq else []
-        self._mismatch_streak = 0
-        self.tracker._last_stable_gray = cv2.cvtColor(warped_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
-        self.tracker._last_probs = probs.copy()
-        self.tracker._settle_count = 0
-        self.tracker._pending_activity = False
+        self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
 
-        if chosen_seq:
+        if res.moves:
             dec_obj = DecodeResult(
-                move=chosen_seq[-1],
-                score=chosen_sc,
-                margin=chosen_margin,
+                move=res.moves[-1],
+                score=res.score,
+                margin=res.margin,
                 status="ok",
-                moves=chosen_seq,
+                moves=res.moves,
             )
             new_track = TrackResult(
                 status="ok",
@@ -589,7 +568,7 @@ class LivePipeline:
                 decode=dec_obj,
                 frame_diff=track.frame_diff,
             )
-            return True, chosen_seq, new_track
+            return True, res.moves, new_track
 
         undone_track = TrackResult(
             status="no_change",
