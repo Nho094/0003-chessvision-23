@@ -1,0 +1,125 @@
+flowchart LR
+    %% Đã rút gọn: hiển thị 60/1199 cạnh có mức độ liên quan (bậc kết nối) cao nhất.
+    N0["chessvision/app.py::ChessVisionApp.__init__"]
+    N1["chessvision/app.py::ChessVisionApp.refresh_display"]
+    N2["chessvision/board_view.py::render_board_image"]
+    N3["chessvision/app.py::main"]
+    N4["chessvision/decoder.py::MoveDecoder.__init__"]
+    N5["chessvision/live.py::LivePipeline.__init__"]
+    N6["chessvision/app_state.py::AppState.__init__"]
+    N7["chessvision/tracker.py::FrameTracker.__init__"]
+    N8["chessvision/model.py::build_model"]
+    N9["chessvision/model.py::SquareNet.__init__"]
+    N10["chessvision/train.py::train"]
+    N11["chessvision/train.py::resolve_squares_dirs"]
+    N12["chessvision/train.py::_load_split_dataset"]
+    N13["chessvision/train.py::_expand_path"]
+    N14["chessvision/train.py::_build_loss"]
+    N15["chessvision/train.py::_build_optimizer"]
+    N16["chessvision/train.py::_build_scheduler"]
+    N17["chessvision/model.py::count_parameters"]
+    N18["chessvision/train.py::_augment_batch"]
+    N19["chessvision/train.py::_square_name"]
+    N20["chessvision/train.py::main"]
+    N21["experiments/sequence_eval.py::sequence_move_accuracy"]
+    N22["tests/test_auto_rollback.py::_make_state"]
+    N23["tests/test_decoder_and_tracker.py::test_decoder_normal_move"]
+    N24["tests/test_decoder_and_tracker.py::test_decoder_capture"]
+    N25["tests/test_decoder_and_tracker.py::test_decoder_castling_both_sides"]
+    N26["tests/test_decoder_and_tracker.py::test_decoder_en_passant"]
+    N27["tests/test_decoder_and_tracker.py::test_decoder_pawn_promotion_defaults_to_queen_and_allows_override"]
+    N28["tests/test_decoder_and_tracker.py::test_decoder_no_change"]
+    N29["tests/test_decoder_and_tracker.py::test_decoder_moderate_noise_still_decodes_move"]
+    N30["tests/test_decoder_and_tracker.py::test_tracker_unchanged_and_partial_reclassification"]
+    N31["tests/test_decoder_and_tracker.py::test_tracker_hand_occlusion_blocks_classification"]
+    N32["tests/test_decoder_and_tracker.py::test_tracker_uses_public_orient_board"]
+    N33["tests/test_decoder_and_tracker.py::test_tracker_float_normalization_matches_squares"]
+    N34["tests/test_decoder_sequence.py::test_decode_sequence_selects_two_ply_without_mutating_board"]
+    N35["tests/test_decoder_sequence.py::test_decode_sequence_selects_one_ply_when_single_move_occurred"]
+    N36["tests/test_decoder_sequence.py::test_decode_populates_moves_field"]
+    N37["tests/test_live.py::test_live_pipeline_changed_squares_only_and_controls"]
+    N38["tests/test_live.py::test_live_pipeline_status_reporting_hand_and_uncertain"]
+    N39["tests/test_live.py::test_render_display_and_keyboard_controls"]
+    N40["tests/test_live.py::test_key_m_non_blocking_and_eof_handling"]
+    N41["tests/test_model_and_train.py::test_trainer_losses_and_metrics_schema"]
+    N42["tests/test_model_and_train.py::test_trainer_init_from_finetune_with_freeze"]
+    N43["tests/test_promotion_disambiguation.py::_make_live_with_fake_cnn"]
+    N44["tests/test_resync_regression.py::_make_pipeline"]
+    N45["tests/test_tracker_recovery.py::test_tracker_recovers_two_moves_after_hand_occlusion"]
+    N46["tests/test_tracker_recovery.py::test_tracker_global_lighting_change_recovers_as_no_change"]
+    N47["tests/test_tracker_recovery.py::test_tracker_nonsense_image_recovers_as_lost_and_unsticks"]
+    N48["tests/test_tracker_recovery.py::test_full_scan_on_activity_catches_low_contrast_black_move"]
+    N49["tests/test_train.py::test_train_aligns_with_make_squares_nhwc_contract"]
+    N50["tests/test_train_nan.py::test_nan_loss_raises_after_20_consecutive_bad_batches"]
+    N51["tests/test_train_nan.py::test_nan_loss_raises_when_first_epoch_exceeds_5_percent"]
+    N52["tests/test_train_nan.py::test_nan_loss_skips_isolated_bad_batch_and_completes"]
+    N53["tests/test_train_nan.py::test_grad_clip_applied_when_positive"]
+    N54["tests/test_train_nan.py::test_non_finite_val_loss_treated_as_no_improvement_with_warning"]
+    N55["tests/test_train_scheduler.py::test_default_scheduler_and_weight_decay"]
+    N56["tests/test_train_scheduler.py::test_cosine_scheduler_without_warmup"]
+    N57["tests/test_train_scheduler.py::test_linear_warmup_then_cosine"]
+    N58["tools/adapters.py::load_chessred"]
+    N59["tools/adapters.py::ChessReDSample.__init__"]
+    N60["tools/make_squares.py::main"]
+    N61["tools/preview_warp.py::generate_previews"]
+    N0 --> N1
+    N1 --> N2
+    N3 --> N4
+    N3 --> N5
+    N3 --> N6
+    N3 --> N0
+    N5 --> N4
+    N5 --> N7
+    N8 --> N9
+    N10 --> N11
+    N10 --> N12
+    N10 --> N13
+    N10 --> N14
+    N10 --> N15
+    N10 --> N16
+    N10 --> N17
+    N10 --> N18
+    N10 --> N19
+    N20 --> N10
+    N21 --> N4
+    N22 --> N4
+    N23 --> N4
+    N24 --> N4
+    N25 --> N4
+    N26 --> N4
+    N27 --> N4
+    N28 --> N4
+    N29 --> N4
+    N30 --> N4
+    N31 --> N4
+    N32 --> N4
+    N33 --> N4
+    N34 --> N4
+    N35 --> N4
+    N36 --> N4
+    N37 --> N4
+    N38 --> N4
+    N39 --> N4
+    N40 --> N4
+    N41 --> N10
+    N42 --> N10
+    N43 --> N4
+    N44 --> N7
+    N44 --> N4
+    N45 --> N4
+    N46 --> N4
+    N47 --> N4
+    N48 --> N4
+    N49 --> N10
+    N50 --> N10
+    N51 --> N10
+    N52 --> N10
+    N53 --> N10
+    N54 --> N10
+    N55 --> N10
+    N56 --> N10
+    N57 --> N10
+    N58 --> N59
+    N60 --> N58
+    N61 --> N58
+    NOTE["Ghi chú: Đã cắt bớt, chỉ hiển thị 60/1199 cạnh liên quan nhất"]
