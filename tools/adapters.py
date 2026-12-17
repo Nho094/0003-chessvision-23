@@ -1,3 +1,4 @@
+#AI!: Giải thích code dưới đây;
 """Bộ đọc dữ liệu ChessReD và chuyển đổi FEN sang nhãn 3 lớp."""
 
 from __future__ import annotations
