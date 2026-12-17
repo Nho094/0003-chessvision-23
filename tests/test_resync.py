@@ -56,7 +56,7 @@ def test_resync_contract_fields_and_defaults() -> None:
         sample.back_steps = 2  # type: ignore[misc]
 
     sig = inspect.signature(resync_search)
-    assert sig.parameters["max_back"].default == 2
+    assert sig.parameters["max_back"].default == 4
     assert sig.parameters["max_forward"].default == 2
     assert sig.parameters["beam_width"].default == 24
     assert sig.parameters["margin_threshold"].default == 2.0
@@ -119,14 +119,25 @@ def test_resync_recovers_one_and_two_ply_drift() -> None:
 
 
 def test_resync_returns_none_when_drift_exceeds_limits() -> None:
-    """Lệch quá 2 ply lùi hoặc quá 2 ply tiến thì trả None và lịch sử không đổi."""
+    """Lệch quá 4 ply lùi hoặc quá 2 ply tiến thì trả None và lịch sử không đổi."""
     base = chess.Board()
     for uci in ("e2e4", "e7e5", "g1f3", "b8c6"):
         base.push_uci(uci)
 
-    # Lệch 5 ply lùi
+    # Lệch 4 ply lùi: vẫn phục hồi được với max_back=4
+    drifted_4 = base.copy()
+    for uci in ("d2d3", "h7h6", "a2a3", "a7a6"):
+        drifted_4.push_uci(uci)
+    real_4 = base.copy()
+    real_4.push_uci("f1c4")
+    res_4 = resync_search(drifted_4, _probs_from_board(real_4))
+    assert isinstance(res_4, ResyncResult)
+    assert res_4.back_steps == 4
+    assert [m.uci() for m in res_4.moves] == ["f1c4"]
+
+    # Lệch 5 ply lùi (vượt quá max_back=4): 1 nước tốt sai + 4 nước lặp đi lặp lại không cải thiện thế cờ
     drifted_back = base.copy()
-    for uci in ("f1b5", "a7a6", "b5a4", "b7b5", "a4b3"):
+    for uci in ("d2d3", "g8f6", "b1c3", "f6g8", "c3b1"):
         drifted_back.push_uci(uci)
     stack_back = list(drifted_back.move_stack)
     real_back = base.copy()

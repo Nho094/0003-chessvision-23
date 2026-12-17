@@ -79,7 +79,7 @@ def resync_search(
     board: chess.Board,
     probs: np.ndarray,
     *,
-    max_back: int = 2,
+    max_back: int = 4,
     max_forward: int = 2,
     beam_width: int = 24,
     margin_threshold: float = 2.0,

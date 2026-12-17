@@ -1,3 +1,4 @@
+#AI!: GIải thích code dưới đây;
 """Mô hình SquareNet cấu hình được cho phân loại 3 lớp ô cờ (0=trống, 1=trắng, 2=đen)."""
 
 from __future__ import annotations

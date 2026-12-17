@@ -1,3 +1,4 @@
+#AI!: giải thích code dưới;
 """Vòng lặp suy luận thời gian thực từ camera và quản lý trạng thái ván cờ."""
 
 from __future__ import annotations
@@ -665,38 +666,54 @@ class LivePipeline:
             )
             probs = track.probs if track.probs is not None else self.tracker.last_probs
 
-            # Cập nhật các nhánh giả thuyết phụ cũ trước khi đẩy nước mới của nhánh chính
-            surviving_alts: list[chess.Board] = []
-            if self._alt_boards and probs is not None:
-                for alt_b in self._alt_boards:
-                    alt_dec = self._decode_on_board(alt_b, probs, allow_two_plies=len(seq) > 1)
-                    if alt_dec.status == "ok" and alt_dec.score >= track.decode.score - 0.5:
-                        alt_seq = (
-                            alt_dec.moves
-                            if alt_dec.moves
-                            else ((alt_dec.move,) if alt_dec.move is not None else ())
-                        )
-                        cur_list = [alt_b]
-                        for amv in alt_seq:
-                            cur_list = self._expand_promotion_Step(cur_list, amv)
-                        surviving_alts.extend(cur_list)
+            # Nếu tracker nhảy 2 nước tới (decode_sequence), ưu tiên lùi sửa nước trước đó nếu khớp hơn hẳn
+            # (tránh bịa thêm nước đối thủ như 29. Qh4 a5 30. Qh5 khi thực tế chỉ nhận nhầm 29. Qh4 -> 29. Qh5)
+            if len(seq) > 1 and self.board.move_stack and probs is not None:
+                res = resync_search(
+                    self.board,
+                    probs,
+                    margin_threshold=min(float(self.decoder.margin_threshold), 0.5),
+                )
+                if res is not None and res.back_steps > 0:
+                    notice = self._format_resync_notice(res)
+                    self._apply_resync_result(res, probs, warped_rgb=warped_rgb)
+                    self.last_resync_notice = notice
+                    applied_moves = res.moves
+                    rewritten = True
 
-            # Đẩy nước mới trên nhánh chính (tự tách thành 4 nhánh Q/N/R/B nếu có phong cấp)
-            primary_branches = [self.board]
-            for mv in seq:
-                primary_branches = self._expand_promotion_Step(primary_branches, mv)
+            if not rewritten:
+                # Cập nhật các nhánh giả thuyết phụ cũ trước khi đẩy nước mới của nhánh chính
+                surviving_alts: list[chess.Board] = []
+                if self._alt_boards and probs is not None:
+                    for alt_b in self._alt_boards:
+                        alt_dec = self._decode_on_board(alt_b, probs, allow_two_plies=len(seq) > 1)
+                        if alt_dec.status == "ok" and alt_dec.score >= track.decode.score - 0.5:
+                            alt_seq = (
+                                alt_dec.moves
+                                if alt_dec.moves
+                                else ((alt_dec.move,) if alt_dec.move is not None else ())
+                            )
+                            cur_list = [alt_b]
+                            for amv in alt_seq:
+                                cur_list = self._expand_promotion_Step(cur_list, amv)
+                            surviving_alts.extend(cur_list)
 
-            self.board = primary_branches[0]
-            self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
-            seen_stacks = {tuple(self.board.move_stack)}
-            new_alts: list[chess.Board] = []
-            for cand_b in (*primary_branches[1:], *surviving_alts):
-                key = tuple(cand_b.move_stack)
-                if key not in seen_stacks and len(new_alts) < _MAX_HYPOTHESIS_BOARDS:
-                    seen_stacks.add(key)
-                    new_alts.append(cand_b)
-            self._alt_boards = new_alts
-            applied_moves = tuple(seq)
+                # Đẩy nước mới trên nhánh chính (tự tách thành 4 nhánh Q/N/R/B nếu có phong cấp)
+                primary_branches = [self.board]
+                for mv in seq:
+                    primary_branches = self._expand_promotion_Step(primary_branches, mv)
+
+                self.board = primary_branches[0]
+                self.last_move = self.board.move_stack[-1] if self.board.move_stack else None
+                seen_stacks = {tuple(self.board.move_stack)}
+                new_alts: list[chess.Board] = []
+                for cand_b in (*primary_branches[1:], *surviving_alts):
+                    key = tuple(cand_b.move_stack)
+                    if key not in seen_stacks and len(new_alts) < _MAX_HYPOTHESIS_BOARDS:
+                        seen_stacks.add(key)
+                        new_alts.append(cand_b)
+                self._alt_boards = new_alts
+                applied_moves = tuple(seq)
 
         elif (
             self._alt_boards

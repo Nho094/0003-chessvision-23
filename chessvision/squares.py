@@ -1,3 +1,4 @@
+#AI!: giải thích code dưới;
 from __future__ import annotations
 
 from typing import Sequence

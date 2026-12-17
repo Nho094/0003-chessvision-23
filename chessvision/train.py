@@ -1,3 +1,4 @@
+#AI!: GIải thích code dưới đây;
 """Huấn luyện và đánh giá SquareNet từ tập ô cờ memmap uint8 (NHWC hoặc NCHW)."""
 
 from __future__ import annotations

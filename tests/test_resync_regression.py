@@ -378,3 +378,46 @@ def test_resync_no_change_on_near_uniform_probabilities() -> None:
         pipe.process_frame(frame)
     assert pipe.board.fen() == prev_fen
     assert list(pipe.board.move_stack) == prev_stack
+
+
+def test_resync_replaces_misread_move_instead_of_hallucinating_opponent_move(
+    tmp_path: Path,
+) -> None:
+    """Nhận nhầm Qh4 thay vì Qh5: phải xóa Qh4 và ghi Qh5, không bịa nước tốt đen (a5) để đi tiếp."""
+    # Thế cờ sau 28. Be4 Rf7 (Hậu trắng ở h6, Tốt đen ở a6)
+    fen_after_28 = "7k/1p2br1n/p6Q/3B4/P3B3/8/1PP3PP/7K w - - 1 29"
+    state = _make_state(tmp_path, fen_after_28)
+    try:
+        base = chess.Board(fen_after_28)
+        state.tick(_render_board_bgr(base))
+
+        # Máy nhận nhầm 29. Qh4
+        wrong = base.copy()
+        wrong.push_san("Qh4")
+        state.tick(_render_board_bgr(wrong))
+        assert [m.san for m in state.snapshot().moves] == ["Qh4"]
+
+        # Thực tế Hậu trắng ở h5, tốt đen a6 KHÔNG đi (nhiễu nhẹ ở a6/a5 khiến decode_sequence dễ bịa a5+Qh5)
+        real = base.copy()
+        real.push_san("Qh5")
+        real_states = [0] * 64
+        for sq in chess.SQUARES:
+            pc = real.piece_at(sq)
+            real_states[sq] = 0 if pc is None else (1 if pc.color == chess.WHITE else 2)
+
+        def _noisy_a_file_classify(batch: torch.Tensor) -> np.ndarray:
+            out = np.full((len(batch), 3), 0.005, dtype=np.float32)
+            for idx in range(len(batch)):
+                out[idx, real_states[idx]] = 0.99
+            # Giảm độ tự tin ở a6, a5 (biên bàn) để kích hoạt bẫy decode_sequence(a5, Qh5)
+            out[chess.A6] = (0.35, 0.01, 0.64)
+            out[chess.A5] = (0.64, 0.01, 0.35)
+            return out
+
+        state.pipeline._classify_fn = _noisy_a_file_classify
+        snap = state.tick(_render_board_bgr(real))
+
+        assert [m.san for m in snap.moves] == ["Qh5"]
+        assert state.pipeline.board.fen() == real.fen()
+    finally:
+        state.close()
